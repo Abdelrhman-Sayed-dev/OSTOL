@@ -8226,53 +8226,122 @@ function _cklEsc(v) {
 }
 
 async function openDailyChecklistModal(driverId, operatorId, onDone) {
-  let items;
-  try { items = await apiCall('/checklists/items?target=' + (operatorId ? 'operator' : 'driver')); }
+  const isOp = !!operatorId;
+  let info;
+  try { info = await apiCall('/checklists/my-assets?' + (isOp ? 'operator_id=' + operatorId : 'driver_id=' + driverId)); }
   catch(e) { showNotification(e.message, 'error'); return; }
-  if (!items.length) {
-    showNotification('لا توجد بنود Check List معرّفة حاليًا — تواصل مع المسؤول', 'warning');
+  const assets = info.assets || [], cats = info.categories || [];
+  if (!assets.length) {
+    showNotification(isOp ? 'لا توجد معدات مصرّح لك بتشغيلها — تواصل مع المسؤول' : 'لا توجد سيارات مصرّح لك بها — تواصل مع المسؤول', 'warning');
     return;
   }
-
-  const rowsHtml = items.map(it => `
-    <div class="form-group" style="border-bottom:1px solid var(--border);padding-bottom:.7rem;margin-bottom:.7rem">
-      <label style="font-weight:700;font-size:.9rem">${_cklEsc(it.label)}</label>
-      <div style="display:flex;gap:.5rem;margin-top:.4rem">
-        <button type="button" class="ckl-opt" data-key="${_cklEsc(it.key)}" data-val="efficient"
-          style="flex:1;padding:.6rem;border-radius:10px;border:1.5px solid #86efac;background:#f0fdf4;color:#166534;font-weight:700;font-size:.82rem;cursor:pointer">
-          ✅ تعمل بكفاءة
-        </button>
-        <button type="button" class="ckl-opt" data-key="${_cklEsc(it.key)}" data-val="not_efficient"
-          style="flex:1;padding:.6rem;border-radius:10px;border:1.5px solid #fca5a5;background:#fef2f2;color:#991b1b;font-weight:700;font-size:.82rem;cursor:pointer">
-          ⚠️ لا تعمل بكفاءة
-        </button>
-      </div>
-    </div>`).join('');
+  if (isOp && !cats.length) {
+    showNotification('لم يتم تعريف أنواع المعدات بعد — تواصل مع السوبر يوزر', 'warning');
+    return;
+  }
+  let items = [];
+  window._cklAnswers = {};
 
   openModal(`
     <div class="modal-header"><div class="modal-title">📋 Check List اليومية</div><button class="modal-close" onclick="closeModal()">✕</button></div>
-    <div style="font-size:.8rem;color:var(--text-3);margin-bottom:1rem">افحص كل بند وحدد حالته — تُعبَّأ مرة واحدة فقط يوميًا.</div>
-    <div id="cklItemsWrap">${rowsHtml}</div>
+    <div style="font-size:.8rem;color:var(--text-3);margin-bottom:1rem">اختر ${isOp ? 'المعدة' : 'السيارة'} ثم نوعها، وافحص كل بند وحدد حالته — تُعبَّأ مرة واحدة فقط يوميًا.</div>
+    <div class="form-group"><label>${isOp ? '🏗️ المعدة (الكود)' : '🚗 السيارة (رقم السيارة)'} <span class="req">*</span></label>
+      <select id="cklAsset">
+        <option value="">-- ${isOp ? 'اختر المعدة' : 'اختر السيارة'} --</option>
+        ${assets.map((a, i) => `<option value="${i}">${_cklEsc(a.code || '—')}${a.name ? ' — ' + _cklEsc(a.name) : ''}</option>`).join('')}
+      </select></div>
+    <div id="cklAssetBanner"></div>
+    <div class="form-group"><label>نوع المعدة <span class="req">${isOp ? '*' : ''}</span></label>
+      <select id="cklCategory">
+        <option value="">${isOp ? '-- اختر نوع المعدة --' : '🚗 سيارة (البنود الافتراضية)'}</option>
+        ${cats.map(c => `<option value="${c.id}">${_cklEsc(c.name)}</option>`).join('')}
+      </select></div>
+    <div id="cklItemsWrap"></div>
     <div class="form-group"><label>ملاحظات (اختياري)</label><textarea id="cklNotes" rows="2" placeholder="أي ملاحظات إضافية..."></textarea></div>
     <div class="modal-footer">
       <button class="btn btn-ghost" onclick="closeModal()">إلغاء</button>
       <button class="btn btn-primary" id="cklSaveBtn">💾 حفظ Check List</button>
     </div>`, 'modal-lg');
 
-  window._cklAnswers = {};
-  document.querySelectorAll('.ckl-opt').forEach(btn => {
-    btn.onclick = () => {
-      const key = btn.dataset.key, val = btn.dataset.val;
-      window._cklAnswers[key] = val;
-      document.querySelectorAll(`.ckl-opt[data-key="${key}"]`).forEach(b => {
-        const selected = b.dataset.val === val;
-        b.style.outline = selected ? '3px solid ' + (val==='efficient' ? '#16a34a' : '#dc2626') : 'none';
-        b.style.opacity = selected ? '1' : '.55';
-      });
-    };
-  });
+  const selAsset = document.getElementById('cklAsset'), selCat = document.getElementById('cklCategory');
+  const curAsset = () => selAsset.value === '' ? null : assets[+selAsset.value];
+
+  const paintBanner = () => {
+    const a = curAsset(), box = document.getElementById('cklAssetBanner');
+    if (!a) { box.innerHTML = ''; return; }
+    const catName = selCat.value ? (cats.find(c => c.id === +selCat.value)?.name || '') : '';
+    box.innerHTML = `<div style="display:flex;gap:.6rem;flex-wrap:wrap;align-items:center;background:#eff6ff;border:1.5px solid #bfdbfe;border-radius:10px;padding:.6rem .9rem;margin-bottom:.9rem;font-size:.88rem">
+      <span style="font-weight:800">${isOp ? '🔖 كود المعدة:' : '🚗 رقم السيارة:'}</span>
+      <span dir="ltr" style="font-weight:800;font-size:1rem;color:#1d4ed8">${_cklEsc(a.code || '—')}</span>
+      ${a.name ? `<span style="color:var(--text-3)">${_cklEsc(a.name)}</span>` : ''}
+      ${catName ? `<span style="background:#dbeafe;color:#1e40af;border-radius:6px;padding:.1rem .5rem;font-size:.78rem;font-weight:700">${_cklEsc(catName)}</span>` : ''}
+    </div>`;
+  };
+
+  const paintItems = () => {
+    const wrap = document.getElementById('cklItemsWrap');
+    if (isOp && !selCat.value) {
+      wrap.innerHTML = '<div style="padding:.9rem;text-align:center;color:var(--text-3);font-size:.88rem;border:1.5px dashed var(--border);border-radius:10px;margin-bottom:1rem">اختر نوع المعدة لتظهر بنود الفحص الخاصة بها</div>';
+      return;
+    }
+    wrap.innerHTML = items.map(it => `
+      <div class="form-group" style="border-bottom:1px solid var(--border);padding-bottom:.7rem;margin-bottom:.7rem">
+        <label style="font-weight:700;font-size:.9rem">${_cklEsc(it.label)}</label>
+        <div style="display:flex;gap:.5rem;margin-top:.4rem">
+          <button type="button" class="ckl-opt" data-key="${_cklEsc(it.key)}" data-val="efficient"
+            style="flex:1;padding:.6rem;border-radius:10px;border:1.5px solid #86efac;background:#f0fdf4;color:#166534;font-weight:700;font-size:.82rem;cursor:pointer">
+            ✅ تعمل بكفاءة
+          </button>
+          <button type="button" class="ckl-opt" data-key="${_cklEsc(it.key)}" data-val="not_efficient"
+            style="flex:1;padding:.6rem;border-radius:10px;border:1.5px solid #fca5a5;background:#fef2f2;color:#991b1b;font-weight:700;font-size:.82rem;cursor:pointer">
+            ⚠️ لا تعمل بكفاءة
+          </button>
+        </div>
+      </div>`).join('');
+    wrap.querySelectorAll('.ckl-opt').forEach(btn => {
+      btn.onclick = () => {
+        const key = btn.dataset.key, val = btn.dataset.val;
+        window._cklAnswers[key] = val;
+        wrap.querySelectorAll(`.ckl-opt[data-key="${key}"]`).forEach(b => {
+          const selected = b.dataset.val === val;
+          b.style.outline = selected ? '3px solid ' + (val === 'efficient' ? '#16a34a' : '#dc2626') : 'none';
+          b.style.opacity = selected ? '1' : '.55';
+        });
+      };
+    });
+  };
+
+  const loadItems = async () => {
+    window._cklAnswers = {};
+    items = [];
+    if (isOp && !selCat.value) { paintItems(); return; }
+    try {
+      const q = isOp ? `target=operator&category_id=${selCat.value}` : (selCat.value ? `target=driver&category_id=${selCat.value}` : 'target=driver');
+      items = await apiCall('/checklists/items?' + q);
+    } catch(e) { showNotification(e.message, 'error'); }
+    paintItems();
+    if (!items.length && (!isOp || selCat.value)) {
+      document.getElementById('cklItemsWrap').innerHTML = '<div style="padding:.9rem;text-align:center;color:#92400e;background:#fffbeb;border-radius:10px;margin-bottom:1rem;font-size:.88rem">لا توجد بنود معرّفة لهذا النوع — تواصل مع السوبر يوزر</div>';
+    }
+  };
+
+  selAsset.onchange = async () => {
+    const a = curAsset();
+    if (a && a.suggested_category_id && cats.some(c => c.id === a.suggested_category_id)) selCat.value = String(a.suggested_category_id);
+    else if (isOp) selCat.value = '';
+    paintBanner();
+    await loadItems();
+  };
+  selCat.onchange = async () => { paintBanner(); await loadItems(); };
+
+  if (assets.length === 1) { selAsset.value = '0'; await selAsset.onchange(); }
+  else await loadItems();
 
   document.getElementById('cklSaveBtn').onclick = async () => {
+    const a = curAsset();
+    if (!a) return showNotification(isOp ? 'اختر المعدة أولاً' : 'اختر السيارة أولاً', 'error');
+    if (isOp && !selCat.value) return showNotification('اختر نوع المعدة', 'error');
+    if (!items.length) return showNotification('لا توجد بنود لهذا النوع', 'error');
     const total = items.length;
     const answered = Object.keys(window._cklAnswers).length;
     if (answered === 0) return showNotification('افحص بندًا واحدًا على الأقل قبل الحفظ', 'error');
@@ -8287,8 +8356,10 @@ async function openDailyChecklistModal(driverId, operatorId, onDone) {
       const payload = {
         items: window._cklAnswers,
         notes: document.getElementById('cklNotes').value.trim(),
+        category_id: selCat.value ? +selCat.value : null,
       };
-      if (operatorId) payload.operator_id = operatorId; else payload.driver_id = driverId;
+      if (isOp) { payload.operator_id = operatorId; payload.equipment_code = a.code; }
+      else { payload.driver_id = driverId; payload.car_id = a.id; }
       const res = await apiCall('/checklists', 'POST', payload);
       showNotification(`✅ تم حفظ Check List — الدرجة: ${res.score}%`, 'success');
       closeModal();
@@ -12870,6 +12941,8 @@ async function cmOpenAsset(kind, id, days = 90) {
       <summary style="cursor:pointer;display:flex;gap:.6rem;flex-wrap:wrap;align-items:center">
         <b>${cmDate(ck.date)}</b>
         <span style="color:var(--muted);font-size:.82rem">${ck.person_type==='driver'?'🚗 السائق':'👷 المشغل'}: ${cmEsc(ck.person_name)}</span>
+        ${ck.asset_code ? `<span dir="ltr" class="badge badge-blue">🔖 ${cmEsc(ck.asset_code)}</span>` : ''}
+        ${ck.category_name ? `<span class="badge badge-purple">${cmEsc(ck.category_name)}</span>` : ''}
         ${ck.not_efficient_count ? `<span class="badge badge-red">⚠️ ${ck.not_efficient_count} بند لا يعمل بكفاءة</span>` : '<span class="badge badge-green">كل البنود تعمل بكفاءة</span>'}
         <span style="font-size:.78rem;color:var(--muted)">درجة الفحص ${ck.score ?? '—'}%</span>
         ${ck.link==='permission' ? '<span class="badge badge-yellow" title="الـ Check List لا تحدد المعدة؛ ظهرت هنا لأن صاحبها مصرّح له بهذه المعدة ولم يسجّل تشغيلاً في ذلك اليوم">🔗 حسب التصريح</span>' : ''}
@@ -15370,13 +15443,16 @@ async function _reloadChecklistReport() {
 
   const rowsHtml = rows.map((r, idx) => {
     const bad = badKeys(r);
-    const target = r.person_type === 'operator' ? (r.equipment_name || '—') : (r.car_plate || '—');
+    const code = r.asset_code || (r.person_type === 'operator' ? '' : (r.car_plate || ''));
+    const tname = r.asset_name || (r.person_type === 'operator' ? (r.equipment_name || '') : '');
+    const target = `<b dir="ltr" style="font-size:.95rem">${_cklEsc(code || '—')}</b>
+      <div style="font-size:.74rem;color:var(--text-3)">${_cklEsc(tname)}${r.category_name ? ` <span style="background:#dbeafe;color:#1e40af;border-radius:6px;padding:.05rem .4rem;font-weight:700">${_cklEsc(r.category_name)}</span>` : ''}</div>`;
     return `
     <tr style="${bad.length ? 'background:#fef2f2' : ''}">
       <td style="white-space:nowrap">${_cklEsc(r.checklist_date)}</td>
       <td>${_cklEsc(r.person_name || '—')} ${r.branch ? `<span style="color:var(--text-3);font-size:.78rem">(${_cklEsc(r.branch)})</span>` : ''}
           <div style="font-size:.72rem;color:var(--text-3)">${r.person_type === 'operator' ? '👷 مشغل معدة' : '🚗 سائق'}</div></td>
-      <td>${_cklEsc(target)}</td>
+      <td>${target}</td>
       <td><strong style="color:${scoreColor(r.score)}">${r.score}%</strong></td>
       <td>
         ${bad.length ? `<span style="color:#dc2626;font-weight:700">⚠️ أعطال مُبلَّغ عنها:</span> <span style="font-size:.82rem">${bad.map(k => _cklEsc(_cklLabel(r, k))).join('، ')}</span><br>` : ''}
@@ -15396,7 +15472,7 @@ async function _reloadChecklistReport() {
     </div>
     <div class="card" style="overflow-x:auto">
       <table style="width:100%"><thead><tr>
-        <th>التاريخ</th><th>الاسم</th><th>المركبة / المعدة</th><th>الدرجة</th><th>حالة البنود</th><th>ملاحظات</th><th></th>
+        <th>التاريخ</th><th>الاسم</th><th>الكود / رقم السيارة</th><th>الدرجة</th><th>حالة البنود</th><th>ملاحظات</th><th></th>
       </tr></thead><tbody>${rowsHtml}</tbody></table>
     </div>`;
 }
@@ -15416,23 +15492,26 @@ function _showChecklistDetail(arg) {
     </tr>`).join('');
   openModal(`
     <div class="modal-header"><div class="modal-title">📋 تفاصيل Check List — ${_cklEsc(r.person_name||'')}</div><button class="modal-close" onclick="closeModal()">✕</button></div>
-    <div style="font-size:.85rem;color:var(--text-3);margin-bottom:.7rem">${_cklEsc(r.checklist_date)} — الدرجة: ${r.score}%${r.equipment_name ? ' — ' + _cklEsc(r.equipment_name) : ''}</div>
+    <div style="font-size:.85rem;color:var(--text-3);margin-bottom:.7rem">${_cklEsc(r.checklist_date)} — الدرجة: ${r.score}%${(r.asset_code || r.equipment_name) ? ' — <b dir="ltr">' + _cklEsc(r.asset_code || r.equipment_name) + '</b>' : ''}${r.asset_name ? ' (' + _cklEsc(r.asset_name) + ')' : ''}${r.category_name ? ' — ' + _cklEsc(r.category_name) : ''}</div>
     <table style="width:100%">${rows}</table>
     ${r.notes ? `<div class="form-group" style="margin-top:1rem"><label>ملاحظات</label><div style="padding:.6rem;background:var(--bg-2);border-radius:8px;font-size:.85rem">${_cklEsc(r.notes)}</div></div>` : ''}
     <div class="modal-footer"><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>`, 'modal-lg');
 }
 
-// ── إدارة بنود Check List مشغلي المعدات (سوبر يوزر) ──
+// ── إدارة بنود Check List حسب نوع المعدة (سوبر يوزر) ──
+window._cklCat = null;   // null = البنود العامة (كل الأنواع)
+
 async function _cklRenderItemsTab() {
   const body = document.getElementById('cklTabBody');
   if (!body) return;
   body.innerHTML = `
     <div class="card" style="padding:1rem 1.1rem;border-radius:14px">
       <div style="font-size:.84rem;color:var(--text-3);margin-bottom:.9rem;line-height:1.7">
-        البنود دي بتظهر لكل مشغلي المعدات كل يوم قبل بدء الوردية، والمشغل مش هيقدر يبدأ وردية قبل ما يعبّيها.
-        أي تعديل بيسري من أول تعبئة جديدة، والتقارير القديمة بتفضل زي ما اتسجلت.
-        لو مفيش أي بند مفعّل، الـ Check List مش بتتطلب من المشغلين.
+        لكل <b>نوع معدة</b> (أوناش، لودر، حفارات، قلابات، بلدوزر...) بنود فحص خاصة بيه. المشغل بيختار المعدة ونوعها قبل ما يبدأ الوردية،
+        فتظهر له بنود النوع <b>+ البنود العامة</b> (اللي في تبويب «عام»). أي تعديل بيسري من أول تعبئة جديدة والتقارير القديمة بتفضل زي ما اتسجلت.
       </div>
+      <div id="cklCatBar" style="display:flex;gap:.45rem;flex-wrap:wrap;margin-bottom:1rem"></div>
+      <div id="cklCatTools" style="display:flex;gap:.45rem;flex-wrap:wrap;margin-bottom:.9rem"></div>
       <div style="display:flex;gap:.5rem;margin-bottom:1rem;flex-wrap:wrap">
         <input id="cklNewLabel" maxlength="120" placeholder="مثال: مستوى زيت الهيدروليك"
           onkeydown="if(event.key==='Enter'){_cklAddItem()}"
@@ -15445,17 +15524,77 @@ async function _cklRenderItemsTab() {
 }
 
 async function _cklLoadItems() {
-  try { window._cklItems = await apiCall('/checklists/manage/items'); }
-  catch(e) { showNotification(e.message, 'error'); window._cklItems = []; }
+  try {
+    [window._cklItems, window._cklCats] = await Promise.all([
+      apiCall('/checklists/manage/items'), apiCall('/checklists/manage/categories')]);
+  } catch(e) { showNotification(e.message, 'error'); window._cklItems = []; window._cklCats = []; }
+  if (window._cklCat !== null && !(window._cklCats || []).some(c => c.id === window._cklCat)) window._cklCat = null;
+  _cklPaintCats();
   _cklPaintItems();
+}
+
+function _cklScopeItems() {
+  return (window._cklItems || []).filter(i => (i.category_id ?? null) === window._cklCat);
+}
+
+function _cklPaintCats() {
+  const bar = document.getElementById('cklCatBar'), tools = document.getElementById('cklCatTools');
+  if (!bar) return;
+  const cats = window._cklCats || [];
+  const common = (window._cklItems || []).filter(i => i.category_id == null).length;
+  const chip = (id, label, count, off) => {
+    const on = window._cklCat === id;
+    return `<button class="btn ${on ? 'btn-primary' : 'btn-outline'} btn-sm" style="${off ? 'opacity:.55' : ''}" onclick="_cklSelectCat(${id === null ? 'null' : id})">${label} <span style="opacity:.75">(${count})</span></button>`;
+  };
+  bar.innerHTML = chip(null, '📋 عام (كل الأنواع)', common) +
+    cats.map(c => chip(c.id, _cklEsc(c.name) + (c.is_active ? '' : ' ⏸️'), c.items_count, !c.is_active)).join('') +
+    `<button class="btn btn-ghost btn-sm" onclick="_cklAddCategory()">➕ نوع جديد</button>`;
+  const cur = cats.find(c => c.id === window._cklCat);
+  tools.innerHTML = cur ? `
+    <span style="font-size:.85rem;color:var(--text-3);align-self:center">نوع «${_cklEsc(cur.name)}»:</span>
+    <button class="btn btn-ghost btn-sm" onclick="_cklRenameCategory(${cur.id})">✏️ إعادة تسمية</button>
+    <button class="btn btn-ghost btn-sm" onclick="_cklToggleCategory(${cur.id})">${cur.is_active ? '⏸️ إيقاف النوع' : '▶️ تفعيل النوع'}</button>
+    <button class="btn btn-danger btn-sm" onclick="_cklDeleteCategory(${cur.id})">🗑️ حذف النوع</button>` :
+    `<span style="font-size:.8rem;color:var(--text-3)">البنود العامة بتظهر مع كل أنواع المعدات (مثلاً: النظافة، طفاية الحريق).</span>`;
+}
+
+function _cklSelectCat(id) { window._cklCat = id; _cklPaintCats(); _cklPaintItems(); }
+
+async function _cklAddCategory() {
+  const name = prompt('اسم نوع المعدة الجديد (مثال: رافعة شوكية)');
+  if (name === null || !name.trim()) return;
+  try {
+    const r = await apiCall('/checklists/manage/categories', 'POST', { name });
+    window._cklCat = r.id;
+    showNotification('✅ تمت إضافة النوع — أضف بنوده الآن', 'success');
+    await _cklLoadItems();
+  } catch(e) { showNotification(e.message, 'error'); }
+}
+async function _cklRenameCategory(id) {
+  const c = (window._cklCats || []).find(x => x.id === id); if (!c) return;
+  const name = prompt('تعديل اسم النوع', c.name);
+  if (name === null || !name.trim() || name.trim() === c.name) return;
+  try { await apiCall(`/checklists/manage/categories/${id}`, 'PUT', { name }); showNotification('✅ تم التعديل', 'success'); await _cklLoadItems(); }
+  catch(e) { showNotification(e.message, 'error'); }
+}
+async function _cklToggleCategory(id) {
+  const c = (window._cklCats || []).find(x => x.id === id); if (!c) return;
+  try { await apiCall(`/checklists/manage/categories/${id}`, 'PUT', { name: c.name, is_active: !c.is_active }); await _cklLoadItems(); }
+  catch(e) { showNotification(e.message, 'error'); }
+}
+async function _cklDeleteCategory(id) {
+  const c = (window._cklCats || []).find(x => x.id === id); if (!c) return;
+  if (!confirm(`حذف النوع "${c.name}" وكل بنوده (${c.items_count}) نهائيًا؟\nالتقارير القديمة مش هتتأثر. لو عايز توقفه مؤقتًا استخدم «إيقاف النوع».`)) return;
+  try { await apiCall(`/checklists/manage/categories/${id}`, 'DELETE'); window._cklCat = null; showNotification('🗑️ تم حذف النوع', 'success'); await _cklLoadItems(); }
+  catch(e) { showNotification(e.message, 'error'); }
 }
 
 function _cklPaintItems() {
   const box = document.getElementById('cklItemsList');
   if (!box) return;
-  const items = window._cklItems || [];
+  const items = _cklScopeItems();
   if (!items.length) {
-    box.innerHTML = `<div class="empty-state"><div class="empty-icon">📝</div><p>لسه مفيش بنود — ضيف أول بند من فوق</p></div>`;
+    box.innerHTML = `<div class="empty-state"><div class="empty-icon">📝</div><p>لسه مفيش بنود هنا — ضيف أول بند من فوق</p></div>`;
     return;
   }
   const btn = 'padding:.3rem .55rem;min-width:34px';
@@ -15479,7 +15618,7 @@ async function _cklAddItem() {
   const btn = document.getElementById('cklAddBtn');
   if (btn) btn.disabled = true;
   try {
-    await apiCall('/checklists/manage/items', 'POST', { label });
+    await apiCall('/checklists/manage/items', 'POST', { label, category_id: window._cklCat });
     inp.value = '';
     showNotification('✅ تمت إضافة البند', 'success');
     await _cklLoadItems();
@@ -15510,7 +15649,7 @@ async function _cklToggleItem(id) {
 }
 
 async function _cklMoveItem(id, dir) {
-  const items = [...(window._cklItems || [])];
+  const items = [..._cklScopeItems()];
   const i = items.findIndex(x => x.id === id), j = i + dir;
   if (i < 0 || j < 0 || j >= items.length) return;
   [items[i], items[j]] = [items[j], items[i]];

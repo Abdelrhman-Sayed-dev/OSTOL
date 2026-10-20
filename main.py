@@ -2040,10 +2040,100 @@ def _migrate_committees():
                     pass
 
 
+# أنواع المعدات في الـ Check List + البنود الافتراضية لكل نوع (السوبر يوزر يقدر يعدّل/يضيف)
+CK_CATEGORY_DEFAULTS = {
+    "أوناش": ["مستوى زيت الهيدروليك", "حالة السلك الصلب (الكابل) والخطاف", "فرامل الونش وقفل الدوران",
+              "مؤشر الحمولة الآمنة وجهاز إنذار الحمل الزائد", "الدعامات (Outriggers) وقواعدها",
+              "مفاتيح تحديد الرفع (Limit Switch)", "زيت المحرك ومياه التبريد", "حالة الكاوتش / الجنزير",
+              "الأضواء وجهاز التنبيه الصوتي", "تسريبات الهيدروليك"],
+    "لودر": ["مستوى زيت الهيدروليك", "حالة الجردل وأسنانه", "أذرع الرفع والمفاصل (Pins / Bushings)",
+             "زيت المحرك", "مياه التبريد", "الكاوتش وضغط الهواء", "فرامل التشغيل والوقوف",
+             "الأضواء ومرايا الرؤية", "جهاز الإنذار الخلفي", "تسريبات الزيت والهيدروليك"],
+    "حفارات": ["مستوى زيت الهيدروليك", "حالة الجردل وأسنانه", "الذراع والبوم والسلندرات",
+               "الجنازير / الكاوتش (حالة الشد)", "زيت المحرك", "مياه التبريد", "مستوى السولار",
+               "تشحيم نقاط الحركة (Grease Points)", "الأضواء وجهاز التنبيه", "تسريبات الهيدروليك",
+               "الكابينة وزجاج الرؤية"],
+    "قلابات": ["زيت المحرك", "مياه التبريد", "دواسة وزيت الفرامل", "الكاوتش وضغط الهواء (وبه الاستبن)",
+               "نظام رفع الصندوق (الهيدروليك)", "البوابة الخلفية وأقفال الصندوق", "الأضواء والإشارات",
+               "جهاز إنذار الرجوع للخلف", "البطارية", "العدادات ولمبات التنبيه", "طفاية الحريق"],
+    "بلدوزر": ["زيت المحرك", "مياه التبريد", "مستوى زيت الهيدروليك", "الشفرة (Blade) وسلندراتها",
+               "الجنازير والعجلات الدوّارة (Rollers / Sprockets)", "الريبر (Ripper) إن وُجد",
+               "مستوى السولار", "فلتر الهواء", "الأضواء وجهاز التنبيه", "تسريبات الزيت"],
+}
+# كلمات تساعد في اقتراح نوع المعدة تلقائياً من اسمها
+CK_CATEGORY_KEYWORDS = {
+    "أوناش":  ["ونش", "اوناش", "كرين", "رافعه", "رافعة", "crane", "winch"],
+    "لودر":   ["لودر", "loader", "شيول"],
+    "حفارات": ["حفار", "باكهو", "اكسكافيتور", "excavator", "backhoe", "بوكلين"],
+    "قلابات": ["قلاب", "dump", "tipper"],
+    "بلدوزر": ["بلدوزر", "بلدوزر", "جرافه", "جرافة", "dozer", "bulldozer"],
+}
+
+def _ck_norm(t: str) -> str:
+    t = (t or "").lower()
+    for a, b in (("أ", "ا"), ("إ", "ا"), ("آ", "ا"), ("ة", "ه"), ("ى", "ي"), ("ؤ", "و"), ("ئ", "ي")):
+        t = t.replace(a, b)
+    return t
+
+def _ck_suggest_category(conn, text: str):
+    """يقترح نوع المعدة (id) من الاسم/النوع. None لو مفيش تطابق."""
+    n = _ck_norm(text)
+    if not n.strip():
+        return None
+    cats = conn.execute("SELECT id, name FROM checklist_categories WHERE is_active=1").fetchall()
+    for c in cats:
+        words = [_ck_norm(c["name"])] + [_ck_norm(w) for w in CK_CATEGORY_KEYWORDS.get(c["name"], [])]
+        if any(w and w in n for w in words):
+            return c["id"]
+    return None
+
+
+def _migrate_checklist_categories():
+    """أنواع المعدات في الـ Check List + ربط الـ Check List بكود المعدة/رقم السيارة."""
+    with get_db() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS checklist_categories(
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            name       TEXT NOT NULL UNIQUE,
+            sort_order INTEGER DEFAULT 0,
+            is_active  INTEGER DEFAULT 1,
+            created_by TEXT DEFAULT '',
+            created_at TEXT DEFAULT (datetime('now'))
+        )""")
+        conn.execute("CREATE TABLE IF NOT EXISTS checklist_meta(key TEXT PRIMARY KEY, value TEXT)")
+        for stmt in (
+            "ALTER TABLE checklist_items ADD COLUMN category_id INTEGER DEFAULT NULL",
+            "ALTER TABLE daily_checklists ADD COLUMN asset_kind TEXT DEFAULT ''",
+            "ALTER TABLE daily_checklists ADD COLUMN asset_id INTEGER",
+            "ALTER TABLE daily_checklists ADD COLUMN asset_code TEXT DEFAULT ''",
+            "ALTER TABLE daily_checklists ADD COLUMN asset_name TEXT DEFAULT ''",
+            "ALTER TABLE daily_checklists ADD COLUMN category_id INTEGER",
+            "ALTER TABLE daily_checklists ADD COLUMN category_name TEXT DEFAULT ''",
+        ):
+            try:
+                conn.execute(stmt)
+            except Exception:
+                pass
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_checklist_items_cat ON checklist_items(category_id, is_active)")
+        # بذور أولية مرة واحدة فقط (حتى لو السوبر يوزر حذف نوع بعد كده ما يتضافش تاني)
+        seeded = conn.execute("SELECT 1 FROM checklist_meta WHERE key='categories_seeded'").fetchone()
+        if not seeded:
+            for pos, (name, labels) in enumerate(CK_CATEGORY_DEFAULTS.items(), start=1):
+                cur = conn.execute("INSERT OR IGNORE INTO checklist_categories(name,sort_order,created_by) VALUES(?,?,'system')",
+                                   (name, pos))
+                cid = conn.execute("SELECT id FROM checklist_categories WHERE name=?", (name,)).fetchone()["id"]
+                if cur.rowcount:
+                    for i, lb in enumerate(labels, start=1):
+                        conn.execute(
+                            "INSERT INTO checklist_items(target,label,sort_order,is_active,created_by,category_id) VALUES('operator',?,?,1,'system',?)",
+                            (lb, i, cid))
+            conn.execute("INSERT OR REPLACE INTO checklist_meta(key,value) VALUES('categories_seeded','1')")
+
+
 @app.on_event("startup")
 async def startup():
     migrate_db()
     _migrate_committees()
+    _migrate_checklist_categories()
     with get_db() as conn:
         c = conn.cursor()
         if ADMINS is not None:
@@ -3517,7 +3607,9 @@ CHECKLIST_VALID_STATUSES = {"efficient", "not_efficient"}
 class DailyChecklistCreate(BaseModel):
     driver_id: Optional[int] = None
     operator_id: Optional[int] = None
-    car_id: Optional[int] = None
+    car_id: Optional[int] = None          # السائق: السيارة المختارة (إجباري)
+    equipment_code: Optional[str] = None  # المشغل: كود المعدة المختارة (إجباري)
+    category_id: Optional[int] = None     # نوع المعدة (إجباري للمشغل، اختياري للسائق)
     items: Dict[str, str]     # key من CHECKLIST_ITEMS -> 'efficient' | 'not_efficient'
     notes: Optional[str] = ""
 
@@ -3536,11 +3628,24 @@ def _calc_checklist_score(items: Dict[str, str], keys=None) -> float:
 
 # ── بنود مشغلي المعدات (بيديرها السوبر يوزر) ──
 def _operator_checklist_items(conn, only_active: bool = True) -> list:
-    q = "SELECT id, label, sort_order, is_active FROM checklist_items WHERE target='operator'"
+    """كل بنود المشغلين (عامة + لكل الأنواع) — بتُستخدم للإدارة وللتحقق من وجود بنود."""
+    q = "SELECT id, label, sort_order, is_active, category_id FROM checklist_items WHERE target='operator'"
     if only_active:
         q += " AND is_active=1"
     q += " ORDER BY sort_order ASC, id ASC"
     return [dict(r) for r in conn.execute(q).fetchall()]
+
+def _items_for_category(conn, category_id: Optional[int]) -> list:
+    """بنود الـ Check List لنوع معين = البنود العامة (لكل الأنواع) + بنود النوع نفسه."""
+    q = ("SELECT id, label, sort_order, category_id FROM checklist_items "
+         "WHERE target='operator' AND is_active=1 AND (category_id IS NULL OR category_id=?) "
+         "ORDER BY (category_id IS NOT NULL) ASC, sort_order ASC, id ASC")
+    return [dict(r) for r in conn.execute(q, (category_id if category_id is not None else -1,)).fetchall()]
+
+def _get_category(conn, category_id: Optional[int]):
+    if not category_id:
+        return None
+    return conn.execute("SELECT id, name, is_active FROM checklist_categories WHERE id=?", (category_id,)).fetchone()
 
 def _operator_checklist_done_today(conn, operator_id: int) -> bool:
     today = datetime.utcnow().strftime("%Y-%m-%d")
@@ -3550,14 +3655,67 @@ def _operator_checklist_done_today(conn, operator_id: int) -> bool:
     ).fetchone() is not None
 
 @app.get("/checklists/items")
-async def get_checklist_items(target: str = Query("driver"), cu: dict = Depends(get_user)):
+async def get_checklist_items(target: str = Query("driver"), category_id: Optional[int] = Query(None),
+                              cu: dict = Depends(get_user)):
     """قائمة بنود الـ Check List لعرضها في نموذج التعبئة.
-    target=driver  → بنود المركبات الثابتة (زي ما كانت).
-    target=operator → بنود مشغلي المعدات اللي ضافها السوبر يوزر."""
-    if target == "operator":
-        with get_db() as conn:
-            return [{"key": f"op_{r['id']}", "label": r["label"]} for r in _operator_checklist_items(conn)]
+    target=driver  → بنود السيارات الثابتة (إلا لو اتحدد نوع معدة فبنود النوع).
+    target=operator → بنود نوع المعدة المختار (العامة + الخاصة بالنوع)."""
+    with get_db() as conn:
+        if target == "operator" or category_id:
+            return [{"key": f"op_{r['id']}", "label": r["label"]} for r in _items_for_category(conn, category_id)]
     return [{"key": k, "label": v} for k, v in CHECKLIST_ITEMS.items()]
+
+@app.get("/checklists/categories")
+async def list_checklist_categories(cu: dict = Depends(get_user)):
+    with get_db() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT id, name FROM checklist_categories WHERE is_active=1 ORDER BY sort_order, id").fetchall()]
+
+@app.get("/checklists/my-assets")
+async def checklist_my_assets(driver_id: Optional[int] = Query(None), operator_id: Optional[int] = Query(None),
+                              cu: dict = Depends(get_user)):
+    """السيارات/المعدات المصرّح بيها للشخص + نوع مقترح لكل واحدة + قائمة الأنواع."""
+    if not driver_id and not operator_id:
+        raise HTTPException(400, "driver_id أو operator_id مطلوب")
+    if cu["role"] not in ("admin", "superuser"):
+        if driver_id and driver_id != cu.get("driver_id"):
+            raise HTTPException(403, "غير مصرح")
+        if operator_id and operator_id != cu.get("operator_id"):
+            raise HTTPException(403, "غير مصرح")
+    with get_db() as conn:
+        _ensure_operator_tables(conn)
+        cats = [dict(r) for r in conn.execute(
+            "SELECT id, name FROM checklist_categories WHERE is_active=1 ORDER BY sort_order, id").fetchall()]
+        assets = []
+        if driver_id:
+            rows = conn.execute(
+                """SELECT c.id, c.plate, c.model, c.car_name, c.car_code, c.equipment_type
+                   FROM cars c INNER JOIN driver_car_permissions p ON c.id=p.car_id
+                   WHERE p.driver_id=? ORDER BY c.plate""", (driver_id,)).fetchall()
+            for r in rows:
+                last = conn.execute(
+                    "SELECT category_id FROM daily_checklists WHERE car_id=? AND category_id IS NOT NULL ORDER BY id DESC LIMIT 1",
+                    (r["id"],)).fetchone()
+                sug = last["category_id"] if last else _ck_suggest_category(
+                    conn, f"{r['car_name'] or ''} {r['model'] or ''} {r['equipment_type'] or ''}")
+                assets.append({"kind": "car", "id": r["id"], "code": r["plate"] or r["car_code"] or "",
+                               "name": r["car_name"] or r["model"] or "", "suggested_category_id": sug})
+        else:
+            rows = conn.execute(
+                """SELECT oep.equipment_id AS code, oep.equipment_name AS pname, e.id AS eid,
+                          e.equipment_name AS ename, e.equipment_type AS etype
+                   FROM operator_equipment_permissions oep
+                   LEFT JOIN equipment e ON e.car_code = oep.equipment_id
+                   WHERE oep.operator_id=? ORDER BY oep.equipment_id""", (operator_id,)).fetchall()
+            for r in rows:
+                name = r["ename"] or r["pname"] or ""
+                last = conn.execute(
+                    "SELECT category_id FROM daily_checklists WHERE asset_kind='equipment' AND asset_code=? AND category_id IS NOT NULL ORDER BY id DESC LIMIT 1",
+                    (r["code"],)).fetchone()
+                sug = last["category_id"] if last else _ck_suggest_category(conn, f"{name} {r['etype'] or ''}")
+                assets.append({"kind": "equipment", "id": r["eid"], "code": r["code"], "name": name,
+                               "suggested_category_id": sug})
+        return {"assets": assets, "categories": cats}
 
 @app.get("/checklists/today")
 async def get_today_checklist(
@@ -3608,13 +3766,51 @@ async def create_daily_checklist(body: DailyChecklistCreate, cu: dict = Depends(
     today = datetime.utcnow().strftime("%Y-%m-%d")
     with get_db() as conn:
         # البنود المطلوبة: مشغل المعدات ← من جدول checklist_items، السائق ← البنود الثابتة
+        asset_kind, asset_id, asset_code, asset_name = "", None, "", ""
+        cat = None
         if is_operator:
-            op_items = _operator_checklist_items(conn)
+            code = (body.equipment_code or "").strip()
+            if not code:
+                raise HTTPException(400, "اختر المعدة (كود المعدة مطلوب)")
+            if cu["role"] not in ("admin", "superuser"):
+                allowed = conn.execute(
+                    "SELECT equipment_name FROM operator_equipment_permissions WHERE operator_id=? AND equipment_id=?",
+                    (body.operator_id, code)).fetchone()
+                if not allowed:
+                    raise HTTPException(403, "هذه المعدة غير مصرح لك بتشغيلها")
+            eq = conn.execute("SELECT id, equipment_name FROM equipment WHERE car_code=?", (code,)).fetchone()
+            asset_kind, asset_code = "equipment", code
+            asset_id = eq["id"] if eq else None
+            asset_name = (eq["equipment_name"] if eq else "") or ""
+            cat = _get_category(conn, body.category_id)
+            if not cat or not cat["is_active"]:
+                raise HTTPException(400, "اختر نوع المعدة")
+            op_items = _items_for_category(conn, cat["id"])
             if not op_items:
-                raise HTTPException(400, "لم يتم تعريف بنود Check List لمشغلي المعدات بعد — تواصل مع السوبر يوزر")
+                raise HTTPException(400, "لم يتم تعريف بنود Check List لهذا النوع من المعدات بعد — تواصل مع السوبر يوزر")
             required_labels = {f"op_{r['id']}": r["label"] for r in op_items}
         else:
-            required_labels = dict(CHECKLIST_ITEMS)
+            if not body.car_id:
+                raise HTTPException(400, "اختر السيارة (رقم السيارة مطلوب)")
+            car = conn.execute("SELECT id, plate, car_name, model FROM cars WHERE id=?", (body.car_id,)).fetchone()
+            if not car:
+                raise HTTPException(404, "السيارة غير موجودة")
+            if cu["role"] not in ("admin", "superuser"):
+                if not conn.execute("SELECT 1 FROM driver_car_permissions WHERE driver_id=? AND car_id=?",
+                                    (body.driver_id, body.car_id)).fetchone():
+                    raise HTTPException(403, "هذه السيارة غير مصرح لك بها")
+            asset_kind, asset_id, asset_code = "car", car["id"], car["plate"] or ""
+            asset_name = car["car_name"] or car["model"] or ""
+            if body.category_id:
+                cat = _get_category(conn, body.category_id)
+                if not cat or not cat["is_active"]:
+                    raise HTTPException(400, "نوع المعدة غير صالح")
+                d_items = _items_for_category(conn, cat["id"])
+                if not d_items:
+                    raise HTTPException(400, "لا توجد بنود لهذا النوع — تواصل مع السوبر يوزر")
+                required_labels = {f"op_{r['id']}": r["label"] for r in d_items}
+            else:
+                required_labels = dict(CHECKLIST_ITEMS)
 
         # ملحوظة: مش شرط تعبئة كل البنود عشان يتسجل الـ Check List — البند اللي متتفحصش
         # ببساطة هيتسجل "مش مفحوص" وده اللي بيخصم من الدرجة (مش الإبلاغ عن عطل).
@@ -3640,12 +3836,15 @@ async def create_daily_checklist(body: DailyChecklistCreate, cu: dict = Depends(
         now = datetime.utcnow().isoformat() + "Z"
         try:
             cur = conn.execute(
-                """INSERT INTO daily_checklists(driver_id,operator_id,car_id,checklist_date,items,item_labels,score,notes,created_at)
-                   VALUES(?,?,?,?,?,?,?,?,?)""",
-                (body.driver_id, body.operator_id, body.car_id, today,
+                """INSERT INTO daily_checklists(driver_id,operator_id,car_id,checklist_date,items,item_labels,score,notes,created_at,
+                                               asset_kind,asset_id,asset_code,asset_name,category_id,category_name)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (body.driver_id, body.operator_id, body.car_id if body.driver_id else None, today,
                  json.dumps(clean_items, ensure_ascii=False),
                  json.dumps(required_labels, ensure_ascii=False),
-                 score, (body.notes or "").strip()[:1000], now)
+                 score, (body.notes or "").strip()[:1000], now,
+                 asset_kind, asset_id, asset_code, asset_name,
+                 cat["id"] if cat else None, cat["name"] if cat else "")
             )
         except sqlite3.IntegrityError:
             raise HTTPException(400, "تم تسجيل الـ Check List لهذا اليوم بالفعل — مرة واحدة فقط يوميًا")
@@ -3694,6 +3893,7 @@ async def list_daily_checklists(
             r["items"] = json.loads(r["items"] or "{}")
             r["item_labels"] = json.loads(r.get("item_labels") or "{}")
             r["person_type"] = "driver" if r["driver_id"] else "operator"
+            r["asset_code"] = r.get("asset_code") or r.get("car_plate") or ""
             r["person_name"] = r["driver_name"] or r["operator_name"] or "—"
             r["branch"] = r["driver_branch"] or r["operator_branch"] or ""
         return rows
@@ -3701,6 +3901,11 @@ async def list_daily_checklists(
 # ── إدارة بنود Check List مشغلي المعدات (سوبر يوزر فقط) ──
 class ChecklistItemCreate(BaseModel):
     label: str
+    category_id: Optional[int] = None   # None = بند عام يظهر مع كل الأنواع
+
+class ChecklistCategoryBody(BaseModel):
+    name: str
+    is_active: Optional[bool] = None
 
 class ChecklistItemUpdate(BaseModel):
     label: Optional[str] = None
@@ -3722,19 +3927,76 @@ async def manage_list_checklist_items(cu: dict = Depends(require_superuser)):
     with get_db() as conn:
         return _operator_checklist_items(conn, only_active=False)
 
+@app.get("/checklists/manage/categories")
+async def manage_list_categories(cu: dict = Depends(require_superuser)):
+    with get_db() as conn:
+        return [dict(r) for r in conn.execute(
+            """SELECT c.id, c.name, c.is_active, c.sort_order,
+                      (SELECT COUNT(*) FROM checklist_items i WHERE i.category_id=c.id) AS items_count
+               FROM checklist_categories c ORDER BY c.sort_order, c.id""").fetchall()]
+
+def _clean_category_name(name: str) -> str:
+    name = " ".join((name or "").split())
+    if len(name) < 2:
+        raise HTTPException(400, "اسم النوع قصير جدًا")
+    if len(name) > 60:
+        raise HTTPException(400, "اسم النوع طويل جدًا")
+    return name
+
+@app.post("/checklists/manage/categories", status_code=201)
+async def manage_create_category(body: ChecklistCategoryBody, cu: dict = Depends(require_superuser)):
+    name = _clean_category_name(body.name)
+    with get_db() as conn:
+        if conn.execute("SELECT 1 FROM checklist_categories WHERE lower(name)=lower(?)", (name,)).fetchone():
+            raise HTTPException(400, "النوع ده موجود بالفعل")
+        nxt = (conn.execute("SELECT COALESCE(MAX(sort_order),0)+1 FROM checklist_categories").fetchone()[0])
+        cur = conn.execute("INSERT INTO checklist_categories(name,sort_order,created_by) VALUES(?,?,?)",
+                           (name, nxt, cu.get("username") or ""))
+        log_event("checklist_category_created", id=cur.lastrowid, name=name, by=cu.get("username"))
+        return {"ok": True, "id": cur.lastrowid, "name": name}
+
+@app.put("/checklists/manage/categories/{cid}")
+async def manage_update_category(cid: int, body: ChecklistCategoryBody, cu: dict = Depends(require_superuser)):
+    name = _clean_category_name(body.name)
+    with get_db() as conn:
+        row = conn.execute("SELECT id, is_active FROM checklist_categories WHERE id=?", (cid,)).fetchone()
+        if not row:
+            raise HTTPException(404, "النوع غير موجود")
+        if conn.execute("SELECT 1 FROM checklist_categories WHERE lower(name)=lower(?) AND id!=?", (name, cid)).fetchone():
+            raise HTTPException(400, "النوع ده موجود بالفعل")
+        active = row["is_active"] if body.is_active is None else (1 if body.is_active else 0)
+        conn.execute("UPDATE checklist_categories SET name=?, is_active=? WHERE id=?", (name, active, cid))
+        log_event("checklist_category_updated", id=cid, name=name, active=active, by=cu.get("username"))
+        return {"ok": True}
+
+@app.delete("/checklists/manage/categories/{cid}")
+async def manage_delete_category(cid: int, cu: dict = Depends(require_superuser)):
+    """حذف النوع وبنوده — التقارير القديمة بتفضل مقروءة لأن اسم النوع والبنود محفوظين جواها."""
+    with get_db() as conn:
+        row = conn.execute("SELECT name FROM checklist_categories WHERE id=?", (cid,)).fetchone()
+        if not row:
+            raise HTTPException(404, "النوع غير موجود")
+        conn.execute("DELETE FROM checklist_items WHERE category_id=?", (cid,))
+        conn.execute("DELETE FROM checklist_categories WHERE id=?", (cid,))
+        log_event("checklist_category_deleted", id=cid, name=row["name"], by=cu.get("username"))
+        return {"ok": True}
+
 @app.post("/checklists/manage/items")
 async def manage_create_checklist_item(body: ChecklistItemCreate, cu: dict = Depends(require_superuser)):
     label = _clean_checklist_label(body.label)
     with get_db() as conn:
-        rows = _operator_checklist_items(conn, only_active=False)
+        if body.category_id is not None and not conn.execute(
+                "SELECT 1 FROM checklist_categories WHERE id=?", (body.category_id,)).fetchone():
+            raise HTTPException(404, "نوع المعدة غير موجود")
+        rows = [r for r in _operator_checklist_items(conn, only_active=False) if r["category_id"] == body.category_id]
         if len(rows) >= 60:
             raise HTTPException(400, "وصلت للحد الأقصى لعدد البنود (60)")
         if any(r["label"].strip().lower() == label.lower() for r in rows):
             raise HTTPException(400, "البند ده موجود بالفعل")
         next_order = (max([r["sort_order"] or 0 for r in rows]) + 1) if rows else 1
         cur = conn.execute(
-            "INSERT INTO checklist_items(target,label,sort_order,is_active,created_by) VALUES('operator',?,?,1,?)",
-            (label, next_order, cu.get("username") or "")
+            "INSERT INTO checklist_items(target,label,sort_order,is_active,created_by,category_id) VALUES('operator',?,?,1,?,?)",
+            (label, next_order, cu.get("username") or "", body.category_id)
         )
         log_event("checklist_item_created", id=cur.lastrowid, label=label, by=cu.get("username"))
         return {"ok": True, "id": cur.lastrowid, "label": label}
@@ -3742,7 +4004,12 @@ async def manage_create_checklist_item(body: ChecklistItemCreate, cu: dict = Dep
 @app.post("/checklists/manage/items/reorder")
 async def manage_reorder_checklist_items(body: ChecklistItemsReorder, cu: dict = Depends(require_superuser)):
     with get_db() as conn:
-        existing = {r["id"] for r in _operator_checklist_items(conn, only_active=False)}
+        if not body.ids:
+            raise HTTPException(400, "قائمة الترتيب فاضية")
+        first = conn.execute("SELECT category_id FROM checklist_items WHERE id=? AND target='operator'", (body.ids[0],)).fetchone()
+        if not first:
+            raise HTTPException(400, "قائمة الترتيب غير مطابقة للبنود الحالية — حدّث الصفحة وجرب تاني")
+        existing = {r["id"] for r in _operator_checklist_items(conn, only_active=False) if r["category_id"] == first["category_id"]}
         if set(body.ids) != existing:
             raise HTTPException(400, "قائمة الترتيب غير مطابقة للبنود الحالية — حدّث الصفحة وجرب تاني")
         for pos, item_id in enumerate(body.ids, start=1):
@@ -3760,8 +4027,8 @@ async def manage_update_checklist_item(item_id: int, body: ChecklistItemUpdate, 
         if body.label is not None:
             label = _clean_checklist_label(body.label)
             dup = conn.execute(
-                "SELECT 1 FROM checklist_items WHERE target='operator' AND id!=? AND lower(label)=lower(?)",
-                (item_id, label)
+                "SELECT 1 FROM checklist_items WHERE target='operator' AND id!=? AND lower(label)=lower(?) AND category_id IS ?",
+                (item_id, label, row["category_id"])
             ).fetchone()
             if dup:
                 raise HTTPException(400, "البند ده موجود بالفعل")
@@ -12880,8 +13147,12 @@ def _cm_link_checklists(conn, since: str) -> dict:
         targets = {}
         if ck.get("car_id"):
             targets[("car", ck["car_id"])] = "direct"
+        if ck.get("asset_kind") == "equipment" and ck.get("asset_code"):
+            t = _code_to_asset(ck["asset_code"])
+            if t:
+                targets[t] = "direct"
         if ck.get("driver_id"):
-            for cid in trips_by.get((ck["driver_id"], ck["checklist_date"]), ()):
+            for cid in (trips_by.get((ck["driver_id"], ck["checklist_date"]), ()) if not targets else ()):
                 targets.setdefault(("car", cid), "used")
             if not targets:
                 for cid in dperm.get(ck["driver_id"], ()):
@@ -13289,6 +13560,7 @@ async def cm_asset_reports(kind: str, aid: int, days: int = Query(90, ge=1, le=7
                 "id": d["id"], "date": d["checklist_date"], "person_name": d.get("person_name") or "—",
                 "person_type": "driver" if d.get("driver_id") else "operator",
                 "link": d.get("link", ""),
+                "asset_code": d.get("asset_code") or "", "category_name": d.get("category_name") or "",
                 "score": d.get("score"), "notes": d.get("notes") or "",
                 "items": parsed["items"], "not_efficient_count": parsed["not_efficient_count"],
             })
