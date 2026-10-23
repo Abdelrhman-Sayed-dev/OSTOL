@@ -8246,6 +8246,7 @@ async function openDailyChecklistModal(driverId, operatorId, onDone) {
     <div class="modal-header"><div class="modal-title">📋 Check List اليومية</div><button class="modal-close" onclick="closeModal()">✕</button></div>
     <div style="font-size:.8rem;color:var(--text-3);margin-bottom:1rem">اختر ${isOp ? 'المعدة' : 'السيارة'} ثم نوعها، وافحص كل بند وحدد حالته — تُعبَّأ مرة واحدة فقط يوميًا.</div>
     <div class="form-group"><label>${isOp ? '🏗️ المعدة (الكود)' : '🚗 السيارة (رقم السيارة)'} <span class="req">*</span></label>
+      ${assets.length > 8 ? `<input type="text" id="cklAssetSearch" placeholder="🔍 ابحث بالكود أو الاسم..." style="margin-bottom:.4rem">` : ''}
       <select id="cklAsset">
         <option value="">-- ${isOp ? 'اختر المعدة' : 'اختر السيارة'} --</option>
         ${assets.map((a, i) => `<option value="${i}">${_cklEsc(a.code || '—')}${a.name ? ' — ' + _cklEsc(a.name) : ''}</option>`).join('')}
@@ -8325,6 +8326,11 @@ async function openDailyChecklistModal(driverId, operatorId, onDone) {
     }
   };
 
+  const searchBox = document.getElementById('cklAssetSearch');
+  if (searchBox) searchBox.oninput = () => {
+    const q = searchBox.value.trim().toLowerCase();
+    [...selAsset.options].forEach((o, i) => { if (i > 0) { const a = assets[i - 1]; o.hidden = !!q && !`${a.code} ${a.name}`.toLowerCase().includes(q); } });
+  };
   selAsset.onchange = async () => {
     const a = curAsset();
     if (a && a.suggested_category_id && cats.some(c => c.id === a.suggested_category_id)) selCat.value = String(a.suggested_category_id);
@@ -15403,6 +15409,8 @@ async function _cklRenderReportsTab() {
             <option value="operator">مشغلو المعدات</option>
             <option value="driver">السائقون</option>
           </select></div>
+        <div><label style="${lbl}">🔍 بحث بالكود / رقم السيارة / الاسم</label>
+          <input type="text" id="cklSearch" placeholder="مثال: EQ-1" oninput="clearTimeout(window._cklSt);window._cklSt=setTimeout(_reloadChecklistReport,350)" style="${inp}"></div>
       </div>
     </div>
     <div id="cklReportWrap"></div>`;
@@ -15424,6 +15432,8 @@ async function _reloadChecklistReport() {
     if (type) url += `person_type=${type}&`;
     rows = await apiCall(url);
   } catch(e) { wrap.innerHTML = `<div class="empty-state"><p>${_cklEsc(e.message)}</p></div>`; return; }
+  const qSearch = (document.getElementById('cklSearch')?.value || '').trim().toLowerCase();
+  if (qSearch) rows = rows.filter(r => [r.asset_code, r.asset_name, r.equipment_name, r.car_plate, r.person_name, r.category_name].join(' ').toLowerCase().includes(qSearch));
 
   if (!rows.length) {
     wrap.innerHTML = `<div class="empty-state"><div class="empty-icon">📭</div><p>لا توجد بيانات Check List في هذه الفترة</p></div>`;
@@ -15445,14 +15455,15 @@ async function _reloadChecklistReport() {
     const bad = badKeys(r);
     const code = r.asset_code || (r.person_type === 'operator' ? '' : (r.car_plate || ''));
     const tname = r.asset_name || (r.person_type === 'operator' ? (r.equipment_name || '') : '');
-    const target = `<b dir="ltr" style="font-size:.95rem">${_cklEsc(code || '—')}</b>
-      <div style="font-size:.74rem;color:var(--text-3)">${_cklEsc(tname)}${r.category_name ? ` <span style="background:#dbeafe;color:#1e40af;border-radius:6px;padding:.05rem .4rem;font-weight:700">${_cklEsc(r.category_name)}</span>` : ''}</div>`;
+    const codeCell = code ? `<span dir="ltr" style="display:inline-block;background:#eff6ff;color:#1d4ed8;border:1.5px solid #bfdbfe;border-radius:8px;padding:.15rem .6rem;font-weight:800;font-size:.95rem">${_cklEsc(code)}</span>` : '<span style="color:var(--text-3)">—</span>';
+    const typeCell = `${_cklEsc(tname) || '—'}${r.category_name ? `<div><span style="background:#dbeafe;color:#1e40af;border-radius:6px;padding:.05rem .4rem;font-weight:700;font-size:.74rem">${_cklEsc(r.category_name)}</span></div>` : ''}`;
     return `
     <tr style="${bad.length ? 'background:#fef2f2' : ''}">
       <td style="white-space:nowrap">${_cklEsc(r.checklist_date)}</td>
       <td>${_cklEsc(r.person_name || '—')} ${r.branch ? `<span style="color:var(--text-3);font-size:.78rem">(${_cklEsc(r.branch)})</span>` : ''}
           <div style="font-size:.72rem;color:var(--text-3)">${r.person_type === 'operator' ? '👷 مشغل معدة' : '🚗 سائق'}</div></td>
-      <td>${target}</td>
+      <td>${codeCell}</td>
+      <td style="font-size:.85rem">${typeCell}</td>
       <td><strong style="color:${scoreColor(r.score)}">${r.score}%</strong></td>
       <td>
         ${bad.length ? `<span style="color:#dc2626;font-weight:700">⚠️ أعطال مُبلَّغ عنها:</span> <span style="font-size:.82rem">${bad.map(k => _cklEsc(_cklLabel(r, k))).join('، ')}</span><br>` : ''}
@@ -15472,7 +15483,7 @@ async function _reloadChecklistReport() {
     </div>
     <div class="card" style="overflow-x:auto">
       <table style="width:100%"><thead><tr>
-        <th>التاريخ</th><th>الاسم</th><th>الكود / رقم السيارة</th><th>الدرجة</th><th>حالة البنود</th><th>ملاحظات</th><th></th>
+        <th>التاريخ</th><th>الاسم</th><th>كود المعدة / رقم السيارة</th><th>الاسم / النوع</th><th>الدرجة</th><th>حالة البنود</th><th>ملاحظات</th><th></th>
       </tr></thead><tbody>${rowsHtml}</tbody></table>
     </div>`;
 }

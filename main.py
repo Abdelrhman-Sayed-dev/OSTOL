@@ -3642,6 +3642,23 @@ def _items_for_category(conn, category_id: Optional[int]) -> list:
          "ORDER BY (category_id IS NOT NULL) ASC, sort_order ASC, id ASC")
     return [dict(r) for r in conn.execute(q, (category_id if category_id is not None else -1,)).fetchall()]
 
+def _operator_allowed_equipment(conn, operator_id: int) -> list:
+    """المعدات المتاحة للمشغل: لو له صلاحيات محددة → دول بس، ولو ملوش → كل المعدات النشطة (نفس قاعدة بدء الوردية)."""
+    perms = conn.execute(
+        "SELECT equipment_id, equipment_name FROM operator_equipment_permissions WHERE operator_id=?", (operator_id,)).fetchall()
+    out = []
+    if perms:
+        for p in perms:
+            e = conn.execute("SELECT id, equipment_name, equipment_type FROM equipment WHERE car_code=?", (p["equipment_id"],)).fetchone()
+            out.append({"code": p["equipment_id"], "id": e["id"] if e else None,
+                        "name": (e["equipment_name"] if e else "") or p["equipment_name"] or "",
+                        "etype": (e["equipment_type"] if e else "") or ""})
+    else:
+        for e in conn.execute(
+                "SELECT id, car_code, equipment_name, equipment_type FROM equipment WHERE status='active' AND car_code IS NOT NULL AND car_code!='' ORDER BY car_code").fetchall():
+            out.append({"code": e["car_code"], "id": e["id"], "name": e["equipment_name"] or "", "etype": e["equipment_type"] or ""})
+    return sorted(out, key=lambda x: x["code"])
+
 def _get_category(conn, category_id: Optional[int]):
     if not category_id:
         return None
@@ -3701,19 +3718,12 @@ async def checklist_my_assets(driver_id: Optional[int] = Query(None), operator_i
                 assets.append({"kind": "car", "id": r["id"], "code": r["plate"] or r["car_code"] or "",
                                "name": r["car_name"] or r["model"] or "", "suggested_category_id": sug})
         else:
-            rows = conn.execute(
-                """SELECT oep.equipment_id AS code, oep.equipment_name AS pname, e.id AS eid,
-                          e.equipment_name AS ename, e.equipment_type AS etype
-                   FROM operator_equipment_permissions oep
-                   LEFT JOIN equipment e ON e.car_code = oep.equipment_id
-                   WHERE oep.operator_id=? ORDER BY oep.equipment_id""", (operator_id,)).fetchall()
-            for r in rows:
-                name = r["ename"] or r["pname"] or ""
+            for r in _operator_allowed_equipment(conn, operator_id):
                 last = conn.execute(
                     "SELECT category_id FROM daily_checklists WHERE asset_kind='equipment' AND asset_code=? AND category_id IS NOT NULL ORDER BY id DESC LIMIT 1",
                     (r["code"],)).fetchone()
-                sug = last["category_id"] if last else _ck_suggest_category(conn, f"{name} {r['etype'] or ''}")
-                assets.append({"kind": "equipment", "id": r["eid"], "code": r["code"], "name": name,
+                sug = last["category_id"] if last else _ck_suggest_category(conn, f"{r['name']} {r['etype']}")
+                assets.append({"kind": "equipment", "id": r["id"], "code": r["code"], "name": r["name"],
                                "suggested_category_id": sug})
         return {"assets": assets, "categories": cats}
 
@@ -3773,10 +3783,7 @@ async def create_daily_checklist(body: DailyChecklistCreate, cu: dict = Depends(
             if not code:
                 raise HTTPException(400, "اختر المعدة (كود المعدة مطلوب)")
             if cu["role"] not in ("admin", "superuser"):
-                allowed = conn.execute(
-                    "SELECT equipment_name FROM operator_equipment_permissions WHERE operator_id=? AND equipment_id=?",
-                    (body.operator_id, code)).fetchone()
-                if not allowed:
+                if code not in {x["code"] for x in _operator_allowed_equipment(conn, body.operator_id)}:
                     raise HTTPException(403, "هذه المعدة غير مصرح لك بتشغيلها")
             eq = conn.execute("SELECT id, equipment_name FROM equipment WHERE car_code=?", (code,)).fetchone()
             asset_kind, asset_code = "equipment", code
@@ -3868,7 +3875,10 @@ async def list_daily_checklists(
                       o.name operator_name, o.branch operator_branch,
                       (SELECT s.equipment_name FROM operator_shifts s
                         WHERE s.operator_id = ck.operator_id AND substr(s.start_time,1,10) = ck.checklist_date
-                        ORDER BY s.id DESC LIMIT 1) AS equipment_name
+                        ORDER BY s.id DESC LIMIT 1) AS equipment_name,
+                      (SELECT s.equipment_id FROM operator_shifts s
+                        WHERE s.operator_id = ck.operator_id AND substr(s.start_time,1,10) = ck.checklist_date
+                        ORDER BY s.id DESC LIMIT 1) AS shift_equipment_code
                FROM daily_checklists ck
                LEFT JOIN drivers d ON d.id = ck.driver_id
                LEFT JOIN cars c ON c.id = ck.car_id
@@ -3893,7 +3903,7 @@ async def list_daily_checklists(
             r["items"] = json.loads(r["items"] or "{}")
             r["item_labels"] = json.loads(r.get("item_labels") or "{}")
             r["person_type"] = "driver" if r["driver_id"] else "operator"
-            r["asset_code"] = r.get("asset_code") or r.get("car_plate") or ""
+            r["asset_code"] = r.get("asset_code") or r.get("car_plate") or r.get("shift_equipment_code") or ""
             r["person_name"] = r["driver_name"] or r["operator_name"] or "—"
             r["branch"] = r["driver_branch"] or r["operator_branch"] or ""
         return rows
