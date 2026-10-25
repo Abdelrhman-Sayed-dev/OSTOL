@@ -2082,7 +2082,14 @@ def _ck_suggest_category(conn, text: str):
         return None
     cats = conn.execute("SELECT id, name FROM checklist_categories WHERE is_active=1").fetchall()
     for c in cats:
-        words = [_ck_norm(c["name"])] + [_ck_norm(w) for w in CK_CATEGORY_KEYWORDS.get(c["name"], [])]
+        cname = _ck_norm(c["name"])
+        words = [cname]
+        # لو اسم النوع اتغيّر (مثلاً «أوناش تلسكوبية») نفضل نعرف كلمات مجموعته الأصلية من أي كلمة في اسمه
+        name_tokens = set(cname.split())
+        for key, kws in CK_CATEGORY_KEYWORDS.items():
+            group = [_ck_norm(key)] + [_ck_norm(k) for k in kws]
+            if c["name"] == key or name_tokens & set(group):
+                words += group
         if any(w and w in n for w in words):
             return c["id"]
     return None
@@ -3661,26 +3668,14 @@ def _operator_allowed_equipment(conn, operator_id: int) -> list:
             out.append({"code": e["car_code"], "id": e["id"], "name": e["equipment_name"] or "", "etype": e["equipment_type"] or ""})
     return sorted(out, key=lambda x: x["code"])
 
-def _asset_category(conn, kind: str, asset_id, code: str, text: str):
-    """يحدد نوع المعدة/السيارة للـ Check List: (category_id | None, source)
-       assigned  = مصنّفة يدوياً من الإدارة (الأولوية)
-       suggested = مستنتجة من الاسم (حفار/لودر/ونش/قلاب/بلدوزر...)
-       last      = آخر نوع اتستخدم مع نفس المعدة
-       none      = غير معروف"""
+def _asset_category(conn, kind: str, asset_id, code: str, text: str = ""):
+    """نوع المعدة/السيارة للـ Check List = اللي حدّدته الإدارة فقط: (category_id | None, source)
+    المشغل/السائق ملوش أي دخل في اختيار النوع. لو مفيش تصنيف → (None, 'none')."""
     if asset_id:
         tbl = "cars" if kind == "car" else "equipment"
         r = conn.execute(f"SELECT checklist_category_id FROM {tbl} WHERE id=?", (asset_id,)).fetchone()
         if r and r[0] and conn.execute("SELECT 1 FROM checklist_categories WHERE id=? AND is_active=1", (r[0],)).fetchone():
             return r[0], "assigned"
-    sug = _ck_suggest_category(conn, text)
-    if sug:
-        return sug, "suggested"
-    if kind == "car" and asset_id:
-        last = conn.execute("SELECT category_id FROM daily_checklists WHERE car_id=? AND category_id IS NOT NULL ORDER BY id DESC LIMIT 1", (asset_id,)).fetchone()
-    else:
-        last = conn.execute("SELECT category_id FROM daily_checklists WHERE asset_kind=? AND asset_code=? AND category_id IS NOT NULL ORDER BY id DESC LIMIT 1", (kind, code)).fetchone()
-    if last and conn.execute("SELECT 1 FROM checklist_categories WHERE id=? AND is_active=1", (last[0],)).fetchone():
-        return last[0], "last"
     return None, "none"
 
 def _get_category(conn, category_id: Optional[int]):
@@ -3737,13 +3732,15 @@ async def checklist_my_assets(driver_id: Optional[int] = Query(None), operator_i
                 cid_, src = _asset_category(conn, "car", r["id"], r["plate"] or "", f"{r['car_name'] or ''} {r['model'] or ''} {r['equipment_type'] or ''}")
                 assets.append({"kind": "car", "id": r["id"], "code": r["plate"] or r["car_code"] or "",
                                "name": r["car_name"] or r["model"] or "", "category_id": cid_, "category_source": src,
-                               "locked": src in ("assigned", "suggested"), "suggested_category_id": cid_})
+                               "category_name": next((c["name"] for c in cats if c["id"] == cid_), ""),
+                               "locked": True, "unclassified": False})
         else:
             for r in _operator_allowed_equipment(conn, operator_id):
                 cid_, src = _asset_category(conn, "equipment", r["id"], r["code"], f"{r['name']} {r['etype']}")
                 assets.append({"kind": "equipment", "id": r["id"], "code": r["code"], "name": r["name"],
                                "category_id": cid_, "category_source": src,
-                               "locked": src in ("assigned", "suggested"), "suggested_category_id": cid_})
+                               "category_name": next((c["name"] for c in cats if c["id"] == cid_), ""),
+                               "locked": True, "unclassified": cid_ is None})
         # الوضع: assigned = معدات/سيارات مخصصة له بصلاحيات | open = مفيش تخصيص (بيشوف كل النشط)
         default_key = None
         if driver_id:
@@ -3832,14 +3829,12 @@ async def create_daily_checklist(body: DailyChecklistCreate, cu: dict = Depends(
             asset_kind, asset_code = "equipment", code
             asset_id = eq["id"] if eq else None
             asset_name = (eq["equipment_name"] if eq else "") or ""
-            cid_, src = _asset_category(conn, "equipment", asset_id, code, f"{asset_name} {(eq['equipment_type'] if eq and 'equipment_type' in eq.keys() else '') or ''}")
-            eff_cat = cid_ if src in ("assigned", "suggested") else body.category_id   # النوع المحدد للمعدة هو الأساس
-            cat = _get_category(conn, eff_cat)
-            if not cat or not cat["is_active"]:
-                raise HTTPException(400, "نوع هذه المعدة غير محدد — تواصل مع المسؤول لتصنيفها")
-            op_items = _items_for_category(conn, cat["id"])
+            # النوع بتحدده الإدارة على المعدة (المشغل ميختارهوش). لو لسه ماتصنفتش → البنود العامة فقط.
+            cid_, _src = _asset_category(conn, "equipment", asset_id, code)
+            cat = _get_category(conn, cid_)
+            op_items = _items_for_category(conn, cat["id"] if cat else None)
             if not op_items:
-                raise HTTPException(400, "لم يتم تعريف بنود Check List لهذا النوع من المعدات بعد — تواصل مع السوبر يوزر")
+                raise HTTPException(400, "لم يتم تحديد نوع هذه المعدة ولا بنود Check List لها بعد — تواصل مع الإدارة لتصنيفها")
             required_labels = {f"op_{r['id']}": r["label"] for r in op_items}
         else:
             if not body.car_id:
@@ -3857,10 +3852,9 @@ async def create_daily_checklist(body: DailyChecklistCreate, cu: dict = Depends(
                     raise HTTPException(403, "هذه السيارة غير مصرح لك بها")
             asset_kind, asset_id, asset_code = "car", car["id"], car["plate"] or ""
             asset_name = car["car_name"] or car["model"] or ""
-            dcid, dsrc = _asset_category(conn, "car", car["id"], car["plate"] or "", f"{car['car_name'] or ''} {car['model'] or ''}")
-            eff_dcat = dcid if dsrc in ("assigned", "suggested") else body.category_id
-            if eff_dcat:
-                cat = _get_category(conn, eff_dcat)
+            dcid, _dsrc = _asset_category(conn, "car", car["id"], car["plate"] or "")
+            if dcid:
+                cat = _get_category(conn, dcid)
                 if not cat or not cat["is_active"]:
                     raise HTTPException(400, "نوع المعدة غير صالح")
                 d_items = _items_for_category(conn, cat["id"])

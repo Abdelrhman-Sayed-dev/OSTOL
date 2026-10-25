@@ -8230,13 +8230,9 @@ async function openDailyChecklistModal(driverId, operatorId, onDone) {
   let info;
   try { info = await apiCall('/checklists/my-assets?' + (isOp ? 'operator_id=' + operatorId : 'driver_id=' + driverId)); }
   catch(e) { showNotification(e.message, 'error'); return; }
-  const assets = info.assets || [], cats = info.categories || [];
+  const assets = info.assets || [];
   if (!assets.length) {
     showNotification(isOp ? 'لا توجد معدات مصرّح لك بتشغيلها — تواصل مع المسؤول' : 'لا توجد سيارات مصرّح لك بها — تواصل مع المسؤول', 'warning');
-    return;
-  }
-  if (isOp && !cats.length) {
-    showNotification('لم يتم تعريف أنواع المعدات بعد — تواصل مع السوبر يوزر', 'warning');
     return;
   }
   let items = [];
@@ -8253,12 +8249,6 @@ async function openDailyChecklistModal(driverId, operatorId, onDone) {
         ${assets.map((a, i) => `<option value="${i}">${_cklEsc(a.code || '—')}${a.name ? ' — ' + _cklEsc(a.name) : ''}</option>`).join('')}
       </select></div>
     <div id="cklAssetBanner"></div>
-    <div class="form-group" id="cklCatGroup" style="display:none"><label>نوع المعدة <span class="req">*</span>
-        <span style="font-size:.74rem;color:#b45309;font-weight:600">— لم يحدد المسؤول نوع هذه المعدة بعد، اختر نوعها</span></label>
-      <select id="cklCategory">
-        <option value="">${isOp ? '-- اختر نوع المعدة --' : '🚗 سيارة (البنود الافتراضية)'}</option>
-        ${cats.map(c => `<option value="${c.id}">${_cklEsc(c.name)}</option>`).join('')}
-      </select></div>
     <div id="cklItemsWrap"></div>
     <div class="form-group"><label>ملاحظات (اختياري)</label><textarea id="cklNotes" rows="2" placeholder="أي ملاحظات إضافية..."></textarea></div>
     <div class="modal-footer">
@@ -8266,27 +8256,31 @@ async function openDailyChecklistModal(driverId, operatorId, onDone) {
       <button class="btn btn-primary" id="cklSaveBtn">💾 حفظ Check List</button>
     </div>`, 'modal-lg');
 
-  const selAsset = document.getElementById('cklAsset'), selCat = document.getElementById('cklCategory');
+  const selAsset = document.getElementById('cklAsset');
   const curAsset = () => selAsset.value === '' ? null : assets[+selAsset.value];
 
   const paintBanner = () => {
     const a = curAsset(), box = document.getElementById('cklAssetBanner');
     if (!a) { box.innerHTML = ''; return; }
-    const catName = selCat.value ? (cats.find(c => c.id === +selCat.value)?.name || '') : '';
     const fixedNote = assets.length === 1 ? `<span style="width:100%;font-size:.76rem;color:#1e3a8a">🔒 ${isOp ? 'المعدة المخصصة لك' : 'السيارة المخصصة لك'} — تم ربط الـ Check List بها تلقائيًا</span>` : '';
+    const warn = (isOp && a.unclassified) ? `<span style="width:100%;font-size:.78rem;color:#92400e;background:#fffbeb;border-radius:8px;padding:.35rem .6rem">⚠️ لم تحدد الإدارة نوع هذه المعدة بعد — ستظهر البنود العامة فقط. برجاء إبلاغ الإدارة لتصنيفها.</span>` : '';
     box.innerHTML = `<div style="display:flex;gap:.6rem;flex-wrap:wrap;align-items:center;background:#eff6ff;border:1.5px solid #bfdbfe;border-radius:10px;padding:.6rem .9rem;margin-bottom:.9rem;font-size:.88rem">
       <span style="font-weight:800">${isOp ? '🔖 كود المعدة:' : '🚗 رقم السيارة:'}</span>
       <span dir="ltr" style="font-weight:800;font-size:1rem;color:#1d4ed8">${_cklEsc(a.code || '—')}</span>
       ${a.name ? `<span style="color:var(--text-3)">${_cklEsc(a.name)}</span>` : ''}
-      ${catName ? `<span style="background:#dbeafe;color:#1e40af;border-radius:6px;padding:.1rem .5rem;font-size:.78rem;font-weight:700">النوع: ${_cklEsc(catName)}</span>` : ''}
-      ${fixedNote}
+      ${a.category_name ? `<span style="background:#dbeafe;color:#1e40af;border-radius:6px;padding:.1rem .5rem;font-size:.78rem;font-weight:700">النوع: ${_cklEsc(a.category_name)}</span>` : ''}
+      ${fixedNote}${warn}
     </div>`;
   };
 
   const paintItems = () => {
     const wrap = document.getElementById('cklItemsWrap');
-    if (isOp && !selCat.value) {
-      wrap.innerHTML = `<div style="padding:.9rem;text-align:center;color:var(--text-3);font-size:.88rem;border:1.5px dashed var(--border);border-radius:10px;margin-bottom:1rem">${curAsset() ? 'اختر نوع المعدة لتظهر بنود الفحص الخاصة بها' : 'اختر المعدة لتظهر بنود الفحص الخاصة بها'}</div>`;
+    if (!curAsset()) {
+      wrap.innerHTML = `<div style="padding:.9rem;text-align:center;color:var(--text-3);font-size:.88rem;border:1.5px dashed var(--border);border-radius:10px;margin-bottom:1rem">${isOp ? 'اختر المعدة' : 'اختر السيارة'} لتظهر بنود الفحص</div>`;
+      return;
+    }
+    if (!items.length) {
+      wrap.innerHTML = '<div style="padding:.9rem;text-align:center;color:#92400e;background:#fffbeb;border-radius:10px;margin-bottom:1rem;font-size:.88rem">لا توجد بنود فحص معرّفة لهذه المعدة بعد — تواصل مع الإدارة</div>';
       return;
     }
     wrap.innerHTML = items.map(it => `
@@ -8319,15 +8313,15 @@ async function openDailyChecklistModal(driverId, operatorId, onDone) {
   const loadItems = async () => {
     window._cklAnswers = {};
     items = [];
-    if (isOp && !selCat.value) { paintItems(); return; }
-    try {
-      const q = isOp ? `target=operator&category_id=${selCat.value}` : (selCat.value ? `target=driver&category_id=${selCat.value}` : 'target=driver');
-      items = await apiCall('/checklists/items?' + q);
-    } catch(e) { showNotification(e.message, 'error'); }
-    paintItems();
-    if (!items.length && (!isOp || selCat.value)) {
-      document.getElementById('cklItemsWrap').innerHTML = '<div style="padding:.9rem;text-align:center;color:#92400e;background:#fffbeb;border-radius:10px;margin-bottom:1rem;font-size:.88rem">لا توجد بنود معرّفة لهذا النوع — تواصل مع السوبر يوزر</div>';
+    const a = curAsset();
+    if (a) {
+      try {
+        // النوع جاي من الإدارة (a.category_id) — مفيش اختيار من المشغل أو السائق
+        const q = a.category_id ? `target=${isOp ? 'operator' : 'driver'}&category_id=${a.category_id}` : (isOp ? 'target=operator' : 'target=driver');
+        items = await apiCall('/checklists/items?' + q);
+      } catch(e) { showNotification(e.message, 'error'); }
     }
+    paintItems();
   };
 
   const searchBox = document.getElementById('cklAssetSearch');
@@ -8335,17 +8329,7 @@ async function openDailyChecklistModal(driverId, operatorId, onDone) {
     const q = searchBox.value.trim().toLowerCase();
     [...selAsset.options].forEach((o, i) => { if (i > 0) { const a = assets[i - 1]; o.hidden = !!q && !`${a.code} ${a.name}`.toLowerCase().includes(q); } });
   };
-  selAsset.onchange = async () => {
-    const a = curAsset();
-    // نوع المعدة بيتحدد من الإدارة (أو من اسمها) — المشغل بيشوفه بس. الاختيار بيظهر فقط لو النوع غير معروف.
-    if (a && a.category_id && cats.some(c => c.id === a.category_id)) selCat.value = String(a.category_id);
-    else selCat.value = '';
-    document.getElementById('cklCatGroup').style.display = (isOp && a && !a.locked) ? 'block' : 'none';
-    if (!isOp && a && !a.locked) selCat.value = '';   // السائق: بنود السيارات الافتراضية لو مفيش نوع محدد
-    paintBanner();
-    await loadItems();
-  };
-  selCat.onchange = async () => { paintBanner(); await loadItems(); };
+  selAsset.onchange = async () => { paintBanner(); await loadItems(); };
 
   // المعدة/السيارة المخصصة بتتحدد تلقائي: الوحيدة، أو اللي شغّال عليها حالياً، أو آخر واحدة عمل عليها Check List
   let preIdx = -1;
@@ -8358,8 +8342,7 @@ async function openDailyChecklistModal(driverId, operatorId, onDone) {
   document.getElementById('cklSaveBtn').onclick = async () => {
     const a = curAsset();
     if (!a) return showNotification(isOp ? 'اختر المعدة أولاً' : 'اختر السيارة أولاً', 'error');
-    if (isOp && !selCat.value) return showNotification('اختر نوع المعدة', 'error');
-    if (!items.length) return showNotification('لا توجد بنود لهذا النوع', 'error');
+    if (!items.length) return showNotification('لا توجد بنود فحص لهذه المعدة — تواصل مع الإدارة', 'error');
     const total = items.length;
     const answered = Object.keys(window._cklAnswers).length;
     if (answered === 0) return showNotification('افحص بندًا واحدًا على الأقل قبل الحفظ', 'error');
@@ -8371,11 +8354,7 @@ async function openDailyChecklistModal(driverId, operatorId, onDone) {
     const btn = document.getElementById('cklSaveBtn');
     btn.disabled = true; btn.textContent = '⏳ جاري الحفظ...';
     try {
-      const payload = {
-        items: window._cklAnswers,
-        notes: document.getElementById('cklNotes').value.trim(),
-        category_id: selCat.value ? +selCat.value : null,
-      };
+      const payload = { items: window._cklAnswers, notes: document.getElementById('cklNotes').value.trim() };
       if (isOp) { payload.operator_id = operatorId; payload.equipment_code = a.code; }
       else { payload.driver_id = driverId; payload.car_id = a.id; }
       const res = await apiCall('/checklists', 'POST', payload);
