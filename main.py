@@ -2108,6 +2108,8 @@ def _migrate_checklist_categories():
             "ALTER TABLE daily_checklists ADD COLUMN asset_name TEXT DEFAULT ''",
             "ALTER TABLE daily_checklists ADD COLUMN category_id INTEGER",
             "ALTER TABLE daily_checklists ADD COLUMN category_name TEXT DEFAULT ''",
+            "ALTER TABLE equipment ADD COLUMN checklist_category_id INTEGER DEFAULT NULL",
+            "ALTER TABLE cars ADD COLUMN checklist_category_id INTEGER DEFAULT NULL",
         ):
             try:
                 conn.execute(stmt)
@@ -3659,6 +3661,28 @@ def _operator_allowed_equipment(conn, operator_id: int) -> list:
             out.append({"code": e["car_code"], "id": e["id"], "name": e["equipment_name"] or "", "etype": e["equipment_type"] or ""})
     return sorted(out, key=lambda x: x["code"])
 
+def _asset_category(conn, kind: str, asset_id, code: str, text: str):
+    """يحدد نوع المعدة/السيارة للـ Check List: (category_id | None, source)
+       assigned  = مصنّفة يدوياً من الإدارة (الأولوية)
+       suggested = مستنتجة من الاسم (حفار/لودر/ونش/قلاب/بلدوزر...)
+       last      = آخر نوع اتستخدم مع نفس المعدة
+       none      = غير معروف"""
+    if asset_id:
+        tbl = "cars" if kind == "car" else "equipment"
+        r = conn.execute(f"SELECT checklist_category_id FROM {tbl} WHERE id=?", (asset_id,)).fetchone()
+        if r and r[0] and conn.execute("SELECT 1 FROM checklist_categories WHERE id=? AND is_active=1", (r[0],)).fetchone():
+            return r[0], "assigned"
+    sug = _ck_suggest_category(conn, text)
+    if sug:
+        return sug, "suggested"
+    if kind == "car" and asset_id:
+        last = conn.execute("SELECT category_id FROM daily_checklists WHERE car_id=? AND category_id IS NOT NULL ORDER BY id DESC LIMIT 1", (asset_id,)).fetchone()
+    else:
+        last = conn.execute("SELECT category_id FROM daily_checklists WHERE asset_kind=? AND asset_code=? AND category_id IS NOT NULL ORDER BY id DESC LIMIT 1", (kind, code)).fetchone()
+    if last and conn.execute("SELECT 1 FROM checklist_categories WHERE id=? AND is_active=1", (last[0],)).fetchone():
+        return last[0], "last"
+    return None, "none"
+
 def _get_category(conn, category_id: Optional[int]):
     if not category_id:
         return None
@@ -3710,22 +3734,37 @@ async def checklist_my_assets(driver_id: Optional[int] = Query(None), operator_i
                    FROM cars c INNER JOIN driver_car_permissions p ON c.id=p.car_id
                    WHERE p.driver_id=? ORDER BY c.plate""", (driver_id,)).fetchall()
             for r in rows:
-                last = conn.execute(
-                    "SELECT category_id FROM daily_checklists WHERE car_id=? AND category_id IS NOT NULL ORDER BY id DESC LIMIT 1",
-                    (r["id"],)).fetchone()
-                sug = last["category_id"] if last else _ck_suggest_category(
-                    conn, f"{r['car_name'] or ''} {r['model'] or ''} {r['equipment_type'] or ''}")
+                cid_, src = _asset_category(conn, "car", r["id"], r["plate"] or "", f"{r['car_name'] or ''} {r['model'] or ''} {r['equipment_type'] or ''}")
                 assets.append({"kind": "car", "id": r["id"], "code": r["plate"] or r["car_code"] or "",
-                               "name": r["car_name"] or r["model"] or "", "suggested_category_id": sug})
+                               "name": r["car_name"] or r["model"] or "", "category_id": cid_, "category_source": src,
+                               "locked": src in ("assigned", "suggested"), "suggested_category_id": cid_})
         else:
             for r in _operator_allowed_equipment(conn, operator_id):
-                last = conn.execute(
-                    "SELECT category_id FROM daily_checklists WHERE asset_kind='equipment' AND asset_code=? AND category_id IS NOT NULL ORDER BY id DESC LIMIT 1",
-                    (r["code"],)).fetchone()
-                sug = last["category_id"] if last else _ck_suggest_category(conn, f"{r['name']} {r['etype']}")
+                cid_, src = _asset_category(conn, "equipment", r["id"], r["code"], f"{r['name']} {r['etype']}")
                 assets.append({"kind": "equipment", "id": r["id"], "code": r["code"], "name": r["name"],
-                               "suggested_category_id": sug})
-        return {"assets": assets, "categories": cats}
+                               "category_id": cid_, "category_source": src,
+                               "locked": src in ("assigned", "suggested"), "suggested_category_id": cid_})
+        # الوضع: assigned = معدات/سيارات مخصصة له بصلاحيات | open = مفيش تخصيص (بيشوف كل النشط)
+        default_key = None
+        if driver_id:
+            mode = "assigned"
+            act = conn.execute("SELECT car_id FROM trips WHERE driver_id=? AND end_time IS NULL ORDER BY id DESC LIMIT 1", (driver_id,)).fetchone()
+            cands = [act["car_id"]] if act else []
+            lastc = conn.execute("SELECT car_id FROM daily_checklists WHERE driver_id=? AND car_id IS NOT NULL ORDER BY id DESC LIMIT 1", (driver_id,)).fetchone()
+            if lastc: cands.append(lastc["car_id"])
+            ids = [a["id"] for a in assets]
+            default_key = next((x for x in cands if x in ids), None)
+            if default_key is None and len(assets) == 1: default_key = assets[0]["id"]
+        else:
+            mode = "assigned" if conn.execute("SELECT 1 FROM operator_equipment_permissions WHERE operator_id=? LIMIT 1", (operator_id,)).fetchone() else "open"
+            act = conn.execute("SELECT equipment_id FROM operator_shifts WHERE operator_id=? AND status='active' ORDER BY id DESC LIMIT 1", (operator_id,)).fetchone()
+            cands = [act["equipment_id"]] if act else []
+            lastc = conn.execute("SELECT asset_code FROM daily_checklists WHERE operator_id=? AND asset_code!='' ORDER BY id DESC LIMIT 1", (operator_id,)).fetchone()
+            if lastc: cands.append(lastc["asset_code"])
+            codes = [a["code"] for a in assets]
+            default_key = next((x for x in cands if x in codes), None)
+            if default_key is None and len(assets) == 1: default_key = assets[0]["code"]
+        return {"assets": assets, "categories": cats, "mode": mode, "default_key": default_key}
 
 @app.get("/checklists/today")
 async def get_today_checklist(
@@ -3781,24 +3820,34 @@ async def create_daily_checklist(body: DailyChecklistCreate, cu: dict = Depends(
         if is_operator:
             code = (body.equipment_code or "").strip()
             if not code:
-                raise HTTPException(400, "اختر المعدة (كود المعدة مطلوب)")
+                mine = _operator_allowed_equipment(conn, body.operator_id)
+                if len(mine) == 1:
+                    code = mine[0]["code"]          # معدته المخصصة الوحيدة — بتتربط تلقائياً
+                else:
+                    raise HTTPException(400, "اختر المعدة (كود المعدة مطلوب)")
             if cu["role"] not in ("admin", "superuser"):
                 if code not in {x["code"] for x in _operator_allowed_equipment(conn, body.operator_id)}:
                     raise HTTPException(403, "هذه المعدة غير مصرح لك بتشغيلها")
-            eq = conn.execute("SELECT id, equipment_name FROM equipment WHERE car_code=?", (code,)).fetchone()
+            eq = conn.execute("SELECT id, equipment_name, equipment_type FROM equipment WHERE car_code=?", (code,)).fetchone()
             asset_kind, asset_code = "equipment", code
             asset_id = eq["id"] if eq else None
             asset_name = (eq["equipment_name"] if eq else "") or ""
-            cat = _get_category(conn, body.category_id)
+            cid_, src = _asset_category(conn, "equipment", asset_id, code, f"{asset_name} {(eq['equipment_type'] if eq and 'equipment_type' in eq.keys() else '') or ''}")
+            eff_cat = cid_ if src in ("assigned", "suggested") else body.category_id   # النوع المحدد للمعدة هو الأساس
+            cat = _get_category(conn, eff_cat)
             if not cat or not cat["is_active"]:
-                raise HTTPException(400, "اختر نوع المعدة")
+                raise HTTPException(400, "نوع هذه المعدة غير محدد — تواصل مع المسؤول لتصنيفها")
             op_items = _items_for_category(conn, cat["id"])
             if not op_items:
                 raise HTTPException(400, "لم يتم تعريف بنود Check List لهذا النوع من المعدات بعد — تواصل مع السوبر يوزر")
             required_labels = {f"op_{r['id']}": r["label"] for r in op_items}
         else:
             if not body.car_id:
-                raise HTTPException(400, "اختر السيارة (رقم السيارة مطلوب)")
+                mine = conn.execute("SELECT car_id FROM driver_car_permissions WHERE driver_id=?", (body.driver_id,)).fetchall()
+                if len(mine) == 1:
+                    body.car_id = mine[0]["car_id"]  # سيارته المخصصة الوحيدة — بتتربط تلقائياً
+                else:
+                    raise HTTPException(400, "اختر السيارة (رقم السيارة مطلوب)")
             car = conn.execute("SELECT id, plate, car_name, model FROM cars WHERE id=?", (body.car_id,)).fetchone()
             if not car:
                 raise HTTPException(404, "السيارة غير موجودة")
@@ -3808,8 +3857,10 @@ async def create_daily_checklist(body: DailyChecklistCreate, cu: dict = Depends(
                     raise HTTPException(403, "هذه السيارة غير مصرح لك بها")
             asset_kind, asset_id, asset_code = "car", car["id"], car["plate"] or ""
             asset_name = car["car_name"] or car["model"] or ""
-            if body.category_id:
-                cat = _get_category(conn, body.category_id)
+            dcid, dsrc = _asset_category(conn, "car", car["id"], car["plate"] or "", f"{car['car_name'] or ''} {car['model'] or ''}")
+            eff_dcat = dcid if dsrc in ("assigned", "suggested") else body.category_id
+            if eff_dcat:
+                cat = _get_category(conn, eff_dcat)
                 if not cat or not cat["is_active"]:
                     raise HTTPException(400, "نوع المعدة غير صالح")
                 d_items = _items_for_category(conn, cat["id"])
@@ -3945,6 +3996,75 @@ async def manage_list_categories(cu: dict = Depends(require_superuser)):
                       (SELECT COUNT(*) FROM checklist_items i WHERE i.category_id=c.id) AS items_count
                FROM checklist_categories c ORDER BY c.sort_order, c.id""").fetchall()]
 
+class AssetCategoryBody(BaseModel):
+    category_id: Optional[int] = None
+
+class AutoClassifyBody(BaseModel):
+    kind: str = "equipment"
+
+def _asset_rows(conn, kind: str, q: str, only_unassigned: bool, limit: int):
+    if kind == "car":
+        sql = "SELECT id, plate AS code, COALESCE(NULLIF(car_name,''), model, '') AS name, equipment_type AS main_type, checklist_category_id AS cat FROM cars"
+        txt = "COALESCE(plate,'')||' '||COALESCE(car_name,'')||' '||COALESCE(model,'')"
+    else:
+        sql = "SELECT id, car_code AS code, COALESCE(equipment_name,'') AS name, equipment_type AS main_type, checklist_category_id AS cat FROM equipment"
+        txt = "COALESCE(car_code,'')||' '||COALESCE(equipment_name,'')||' '||COALESCE(model,'')"
+    where, params = [], []
+    if q:
+        where.append(f"({txt}) LIKE ?"); params.append(f"%{q}%")
+    if only_unassigned:
+        where.append("checklist_category_id IS NULL")
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY code LIMIT ?"; params.append(limit)
+    return conn.execute(sql, params).fetchall()
+
+@app.get("/checklists/manage/assets")
+async def manage_list_assets(kind: str = Query("equipment"), q: str = Query(""), unassigned: bool = Query(False),
+                             limit: int = Query(300, ge=1, le=1000), cu: dict = Depends(require_superuser)):
+    if kind not in ("equipment", "car"):
+        raise HTTPException(400, "نوع غير صالح")
+    with get_db() as conn:
+        out = []
+        for r in _asset_rows(conn, kind, (q or "").strip(), unassigned, limit):
+            sug = _ck_suggest_category(conn, f"{r['name']} {r['main_type'] or ''}")
+            out.append({"id": r["id"], "code": r["code"] or "", "name": r["name"] or "", "main_type": r["main_type"] or "",
+                        "category_id": r["cat"], "suggested_category_id": sug})
+        total_unassigned = conn.execute(
+            f"SELECT COUNT(*) FROM {'cars' if kind == 'car' else 'equipment'} WHERE checklist_category_id IS NULL").fetchone()[0]
+        return {"assets": out, "unassigned_total": total_unassigned}
+
+@app.put("/checklists/manage/assets/{kind}/{aid}/category")
+async def manage_set_asset_category(kind: str, aid: int, body: AssetCategoryBody, cu: dict = Depends(require_superuser)):
+    if kind not in ("equipment", "car"):
+        raise HTTPException(400, "نوع غير صالح")
+    tbl = "cars" if kind == "car" else "equipment"
+    with get_db() as conn:
+        if not conn.execute(f"SELECT 1 FROM {tbl} WHERE id=?", (aid,)).fetchone():
+            raise HTTPException(404, "غير موجود")
+        if body.category_id is not None and not conn.execute("SELECT 1 FROM checklist_categories WHERE id=?", (body.category_id,)).fetchone():
+            raise HTTPException(404, "نوع المعدة غير موجود")
+        conn.execute(f"UPDATE {tbl} SET checklist_category_id=? WHERE id=?", (body.category_id, aid))
+        log_event("checklist_asset_category", kind=kind, id=aid, category=body.category_id, by=cu.get("username"))
+        return {"ok": True}
+
+@app.post("/checklists/manage/assets/auto-classify")
+async def manage_auto_classify(body: AutoClassifyBody, cu: dict = Depends(require_superuser)):
+    """يصنّف تلقائياً المعدات غير المصنّفة اللي اسمها واضح (حفار/لودر/ونش/قلاب/بلدوزر...). الباقي يفضل للتصنيف اليدوي."""
+    if body.kind not in ("equipment", "car"):
+        raise HTTPException(400, "نوع غير صالح")
+    tbl = "cars" if body.kind == "car" else "equipment"
+    with get_db() as conn:
+        done = skipped = 0
+        for r in _asset_rows(conn, body.kind, "", True, 100000):
+            sug = _ck_suggest_category(conn, f"{r['name']} {r['main_type'] or ''}")
+            if sug:
+                conn.execute(f"UPDATE {tbl} SET checklist_category_id=? WHERE id=?", (sug, r["id"])); done += 1
+            else:
+                skipped += 1
+        log_event("checklist_auto_classify", kind=body.kind, done=done, skipped=skipped, by=cu.get("username"))
+        return {"ok": True, "classified": done, "left": skipped}
+
 def _clean_category_name(name: str) -> str:
     name = " ".join((name or "").split())
     if len(name) < 2:
@@ -3987,6 +4107,8 @@ async def manage_delete_category(cid: int, cu: dict = Depends(require_superuser)
         if not row:
             raise HTTPException(404, "النوع غير موجود")
         conn.execute("DELETE FROM checklist_items WHERE category_id=?", (cid,))
+        conn.execute("UPDATE equipment SET checklist_category_id=NULL WHERE checklist_category_id=?", (cid,))
+        conn.execute("UPDATE cars SET checklist_category_id=NULL WHERE checklist_category_id=?", (cid,))
         conn.execute("DELETE FROM checklist_categories WHERE id=?", (cid,))
         log_event("checklist_category_deleted", id=cid, name=row["name"], by=cu.get("username"))
         return {"ok": True}
