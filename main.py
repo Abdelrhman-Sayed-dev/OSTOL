@@ -5704,6 +5704,17 @@ async def superuser_audit_logs(
     return {"total": total, "limit": limit, "offset": offset, "items": rows}
 
 
+@app.delete("/superuser/audit-logs/{log_id}")
+async def delete_audit_log(log_id: int, cu: dict = Depends(require_superuser)):
+    """حذف سجل واحد من سجل الدخول — للسوبر يوزر فقط."""
+    with get_db() as conn:
+        cur = conn.execute("DELETE FROM audit_logs WHERE id=?", (log_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(404, "السجل غير موجود")
+    log_event("audit_log_deleted", log_id=log_id, by=cu["username"])
+    return {"ok": True}
+
+
 @app.get("/superuser/audit-logs/summary")
 async def audit_logs_summary(cu: dict = Depends(require_superuser)):
     """ملخص إحصائي سريع لسجل التدقيق."""

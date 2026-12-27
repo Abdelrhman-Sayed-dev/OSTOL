@@ -13716,7 +13716,7 @@ async function renderSuperLogs() {
   window._allLogs = data.items || [];
 
   const tableRows = (rows) => rows.length===0
-    ? `<tr><td colspan="6" style="text-align:center;color:var(--muted)">لا توجد سجلات</td></tr>`
+    ? `<tr><td colspan="7" style="text-align:center;color:var(--muted)">لا توجد سجلات</td></tr>`
     : rows.map(r=>`
         <tr>
           <td style="font-family:monospace;font-size:.75rem;color:var(--muted)">${fmtDT(r.created_at)}</td>
@@ -13725,6 +13725,7 @@ async function renderSuperLogs() {
           <td><span class="badge badge-green">${actionLabels[r.action]||r.action}</span></td>
           <td style="font-size:.8rem;color:var(--muted)">${r.details||'—'}</td>
           <td style="font-family:monospace;font-size:.72rem;color:var(--muted)">${r.ip_address||'—'}</td>
+          <td><button class="btn btn-danger btn-sm" onclick="deleteAuditLog(${r.id})">🗑️ حذف</button></td>
         </tr>`).join('');
 
   c.innerHTML = `
@@ -13747,12 +13748,21 @@ async function renderSuperLogs() {
       <div class="table-wrap">
         <table>
           <thead><tr>
-            <th>التاريخ والوقت</th><th>المستخدم</th><th>الدور</th><th>الإجراء</th><th>التفاصيل</th><th>IP</th>
+            <th>التاريخ والوقت</th><th>المستخدم</th><th>الدور</th><th>الإجراء</th><th>التفاصيل</th><th>IP</th><th>حذف</th>
           </tr></thead>
           <tbody id="logsTableBody">${tableRows(window._allLogs)}</tbody>
         </table>
       </div>
     </div>`;
+}
+
+async function deleteAuditLog(id) {
+  if (!confirm('هل تريد حذف هذا السجل نهائياً؟')) return;
+  try {
+    await apiCall(`/superuser/audit-logs/${id}`, 'DELETE');
+    showNotification('✅ تم حذف السجل', 'success');
+    await renderSuperLogs();
+  } catch(e) { showNotification('❌ ' + e.message, 'error'); }
 }
 
 function filterLogs() {
@@ -13766,7 +13776,7 @@ function filterLogs() {
   const tbody = document.getElementById('logsTableBody');
   if(!tbody) return;
   tbody.innerHTML = filtered.length===0
-    ? `<tr><td colspan="6" style="text-align:center;color:var(--muted)">لا توجد نتائج</td></tr>`
+    ? `<tr><td colspan="7" style="text-align:center;color:var(--muted)">لا توجد نتائج</td></tr>`
     : filtered.map(r=>`
         <tr>
           <td style="font-family:monospace;font-size:.75rem;color:var(--muted)">${fmtDT(r.created_at)}</td>
@@ -13775,6 +13785,7 @@ function filterLogs() {
           <td><span class="badge badge-green">${actionLabels[r.action]||r.action}</span></td>
           <td style="font-size:.8rem;color:var(--muted)">${r.details||'—'}</td>
           <td style="font-family:monospace;font-size:.72rem;color:var(--muted)">${r.ip_address||'—'}</td>
+          <td><button class="btn btn-danger btn-sm" onclick="deleteAuditLog(${r.id})">🗑️ حذف</button></td>
         </tr>`).join('');
 }
 
