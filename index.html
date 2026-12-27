@@ -2582,7 +2582,7 @@ async function apiCall(endpoint, method='GET', body=null) {
   if (tok) opts.headers['Authorization'] = `Bearer ${tok}`;
   if (body) opts.body = JSON.stringify(body);
   const res = await fetch(`${API}${endpoint}`, opts);
-  if (res.status === 401) { clearAuth(); showNotification('انتهت الجلسة','error'); setTimeout(()=>location.reload(),1500); throw new Error('Unauthorized'); }
+  if (res.status === 401) { clearAuth(); showNotification('انتهت الجلسة','error'); setTimeout(()=>location.reload(),1500); throw new Error(res.headers.get('X-Session-Expired') ? 'انتهت الجلسة' : 'Unauthorized'); }
   if (!res.ok) {
     const e = await res.json().catch(()=>({}));
     let msg = e.detail;

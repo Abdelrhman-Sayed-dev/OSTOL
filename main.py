@@ -126,6 +126,10 @@ try:
 except RuntimeError as e:
     print(e); raise SystemExit(1)
 
+# ── وضع القفل المؤقت (Temporary Lock Mode) ──
+# للتفعيل: SYSTEM_LOCKED=true — للإلغاء: احذف المتغير أو اجعله false ثم أعد تشغيل الخدمة.
+SYSTEM_LOCKED = os.environ.get("SYSTEM_LOCKED", "false").strip().lower() in ("1", "true", "yes", "on")
+
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 # ══════════════════════════════════════════════════════
@@ -2512,6 +2516,20 @@ async def import_maintenance_template(cu: dict = Depends(require_admin)):
 # Rate limiter
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+# Temporary Lock Mode — يُسمح فقط بصفحة الواجهة "/"، وكل ما عداها (API + uploads + docs) يرجع 401
+# يُضاف قبل SecurityHeaders و CORS حتى تُطبَّق ترويساتهما على رد الحظر أيضاً
+async def system_lock_middleware(request: Request, call_next):
+    page_request = request.method in ("GET", "HEAD") and request.url.path == "/"
+    if SYSTEM_LOCKED and not page_request and request.method != "OPTIONS":
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "انتهت صلاحية الجلسة — يرجى تسجيل الدخول مجدداً"},
+            headers={"X-Session-Expired": "1"},
+        )
+    return await call_next(request)
+
+app.add_middleware(BaseHTTPMiddleware, dispatch=system_lock_middleware)
 
 # Security headers
 app.add_middleware(SecurityHeadersMiddleware)
