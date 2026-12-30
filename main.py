@@ -1610,7 +1610,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["X-Frame-Options"]         = "DENY"
         response.headers["X-XSS-Protection"]        = "1; mode=block"
         response.headers["Referrer-Policy"]         = "strict-origin-when-cross-origin"
-        response.headers["Permissions-Policy"]      = "geolocation=(self), microphone=(self)"
+        response.headers["Permissions-Policy"]      = "geolocation=(self), microphone=(self), camera=(self)"
+        path = request.url.path
+        # no-store لبيانات الـ API، و no-cache (مع إعادة التحقق) للصفحة والملفات
+        response.headers.setdefault("Cache-Control", "no-cache" if path == "/" or path.startswith(("/pwa", "/sw.js", "/manifest", "/offline", "/uploads/")) else "no-store")
         if ENVIRONMENT == "production":
             response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
         return response
@@ -2551,6 +2554,17 @@ app.add_middleware(GZipMiddleware, minimum_size=500)
 
 # Serve uploads as static (audio files)
 app.mount("/uploads", StaticFiles(directory=str(UPLOAD_DIR)), name="uploads")
+
+# PWA files
+app.mount("/pwa", StaticFiles(directory="pwa"), name="pwa")
+
+def _pwa_route(name: str, media: str):
+    app.add_api_route(f"/{name}", lambda: FileResponse(name, media_type=media), methods=["GET"], include_in_schema=False)
+
+_pwa_route("sw.js", "application/javascript")
+_pwa_route("pwa.js", "application/javascript")
+_pwa_route("manifest.webmanifest", "application/manifest+json")
+_pwa_route("offline.html", "text/html")
 
 # Serve frontend
 @app.get("/")
