@@ -98,6 +98,7 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.gzip import GZipMiddleware
 
 # ══════════════════════════════════════════════════════
 # 1. ENVIRONMENT — REQUIRED (no fallback secrets)
@@ -2542,6 +2543,11 @@ app.add_middleware(
     allow_methods=["GET","POST","PUT","DELETE"],
     allow_headers=["Authorization","Content-Type"],
 )
+
+# ضغط الردود (gzip) — الصفحة الرئيسية كبيرة الحجم، والضغط يقلّلها بشكل كبير
+# على الاتصالات الضعيفة (موبايل/بيانات) فيقل احتمال انقطاع التحميل قبل اكتماله.
+# مضافة أخيرًا كي تكون الطبقة الخارجية فتضغط كل الردود، بما فيها رسائل القفل أعلاه.
+app.add_middleware(GZipMiddleware, minimum_size=500)
 
 # Serve uploads as static (audio files)
 app.mount("/uploads", StaticFiles(directory=str(UPLOAD_DIR)), name="uploads")
